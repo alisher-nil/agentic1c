@@ -1,0 +1,12 @@
+{
+  "name": "agentic1c",
+  "owner": { "name": "alisher-nil", "url": "https://github.com/alisher-nil" },
+  "description": "Плагин agentic1c: запросы к базе 1С и выполнение кода в ней для агента разработки.",
+  "plugins": [
+    {
+      "name": "agentic1c",
+      "source": "./",
+      "description": "Запросы к базе 1С и выполнение кода в ней для агента разработки: сервер MCP и расширение Agentic1C."
+    }
+  ]
+}

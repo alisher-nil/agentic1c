@@ -15,7 +15,7 @@
 В Claude Code:
 
 ```
-/plugin install alisher-nil/agentic1c
+/plugin install agentic1c --marketplace alisher-nil/agentic1c
 ```
 
 Дальше агент ведёт сам (скилл `agentic1c`):
