@@ -82,6 +82,12 @@ var ErrTimeout = errors.New("ответа нет вовремя")
 
 const maxDetail = 2000
 
+// MaxResponse — наибольший ответ сервиса, который программа читает.
+const MaxResponse = 32 << 20
+
+// ErrTooLarge — ответ больше MaxResponse.
+var ErrTooLarge = errors.New("ответ сервиса больше 32 МБ: уменьшите выборку (меньше строк или колонок, без длинных текстов и хранилищ значений)")
+
 // Call вызывает метод path. body == nil — GET, иначе POST с телом JSON. Ответ 200 разбирается в out,
 // числа без потери точности (json.Number).
 func (c *Client) Call(ctx context.Context, path string, body, out any) error {
@@ -110,12 +116,15 @@ func (c *Client) Call(ctx context.Context, path string, body, out any) error {
 		return fmt.Errorf("нет связи с сервисом: %w", err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponse+1))
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return ErrTimeout
 		}
 		return fmt.Errorf("ответ сервиса не прочитан: %w", err)
+	}
+	if len(data) > MaxResponse {
+		return ErrTooLarge
 	}
 
 	if resp.StatusCode == http.StatusOK {

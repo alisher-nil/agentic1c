@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -233,7 +234,6 @@ func (h *handlers) bases(ctx context.Context, _ *mcp.CallToolRequest, _ BasesInp
 
 type LoginInput struct {
 	Base string `json:"base" jsonschema:"Имя подключения: латиница, цифры, _ и -. Обычно совпадает с именем базы в публикации."`
-	URL  string `json:"url,omitempty" jsonschema:"Адрес сервиса, по умолчанию http://localhost/<base>/hs/agentic1c."`
 	User string `json:"user,omitempty" jsonschema:"Имя пользователя 1С, которое подставить в окно."`
 }
 
@@ -248,12 +248,9 @@ type LoginOutput struct {
 
 func (h *handlers) login(ctx context.Context, _ *mcp.CallToolRequest, in LoginInput) (*mcp.CallToolResult, LoginOutput, error) {
 	var out LoginOutput
-	if in.URL != "" {
-		if err := service.AssertLocal(in.URL); err != nil {
-			return nil, out, err
-		}
-	}
-	info, err := h.opts.Login(ctx, h.opts.Store, in.Base, in.URL, in.User)
+	// Адрес агент не задаёт: иначе он мог бы направить введённый пароль на свой локальный порт.
+	// Берётся прежний адрес подключения или адрес по умолчанию; другой задаёт пользователь командой agentic1c login --url.
+	info, err := h.opts.Login(ctx, h.opts.Store, in.Base, "", in.User)
 	if err != nil {
 		return nil, out, err
 	}
@@ -262,10 +259,9 @@ func (h *handlers) login(ctx context.Context, _ *mcp.CallToolRequest, in LoginIn
 }
 
 type PublishInput struct {
-	Base       string `json:"base" jsonschema:"Имя базы на сервере 1С; оно же станет адресом /<base>."`
-	ApacheRoot string `json:"apacheRoot,omitempty" jsonschema:"Каталог Apache 2.4. По умолчанию — по службе Apache2.4."`
-	Server     string `json:"server,omitempty" jsonschema:"Сервер 1С, по умолчанию localhost."`
-	Remove     bool   `json:"remove,omitempty" jsonschema:"Снять публикацию."`
+	Base   string `json:"base" jsonschema:"Имя базы на сервере 1С; оно же станет адресом /<base>."`
+	Server string `json:"server,omitempty" jsonschema:"Сервер 1С, по умолчанию localhost."`
+	Remove bool   `json:"remove,omitempty" jsonschema:"Снять публикацию."`
 }
 
 type PublishOutput struct {
@@ -276,7 +272,9 @@ func (h *handlers) publish(_ context.Context, _ *mcp.CallToolRequest, in Publish
 	if err := store.ValidateBase(in.Base); err != nil {
 		return nil, PublishOutput{}, err
 	}
-	msg, err := h.opts.Publish(publish.Options{Base: in.Base, ApacheRoot: in.ApacheRoot, Server: in.Server, Remove: in.Remove})
+	// Каталог Apache агент не задаёт: из него от имени администратора запускается bin\httpd.exe.
+	// Он берётся по службе Apache; другой задаёт пользователь командой agentic1c publish --apache-root.
+	msg, err := h.opts.Publish(publish.Options{Base: in.Base, Server: in.Server, Remove: in.Remove})
 	return nil, PublishOutput{Message: msg}, err
 }
 
@@ -356,7 +354,30 @@ func (h *handlers) query(ctx context.Context, _ *mcp.CallToolRequest, in QueryIn
 			out.Note += " Сервер выбрал их все: в запрос с итогами или объединением отбор и ПЕРВЫЕ ставить самому."
 		}
 	}
+	// Ответ целиком попадает в разговор: лишние строки отбрасываются с конца.
+	if jsonSize(out) > MaxOutput {
+		total := len(out.Rows)
+		for len(out.Rows) > 0 && jsonSize(out) > MaxOutput {
+			out.Rows = out.Rows[:len(out.Rows)*3/4]
+		}
+		if len(out.Rows) == 0 {
+			return nil, QueryOutput{}, fmt.Errorf("даже одна строка ответа больше %d КБ: выберите меньше колонок или обрежьте длинные строки в запросе (ПОДСТРОКА)", MaxOutput/1024)
+		}
+		out.Truncated = true
+		out.Note = fmt.Sprintf("Ответ больше %d КБ: показаны %d строк из %d полученных. Выберите меньше колонок или строк.", MaxOutput/1024, len(out.Rows), total)
+	}
 	return nil, out, nil
+}
+
+// MaxOutput — наибольший ответ инструмента в байтах JSON: он целиком попадает в контекст агента.
+const MaxOutput = 200 << 10
+
+func jsonSize(v any) int {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return 0
+	}
+	return len(data)
 }
 
 // --- check_query, check_code ---
@@ -484,6 +505,14 @@ func (h *handlers) run(ctx context.Context, in EvalInput, commit bool) (*mcp.Cal
 	}
 	if a.UnfinishedTransaction {
 		out.Warnings = append(out.Warnings, "Код не завершил свою транзакцию, она отменена: часть изменений не сохранена.")
+	}
+	// Код уже выполнен (а с записью — сохранён), поэтому вместо ошибки — ответ без больших частей.
+	if jsonSize(out) > MaxOutput {
+		out.Result, out.Context = nil, nil
+		out.Warnings = append(out.Warnings, fmt.Sprintf("Результат и Контекст больше %d КБ и не показаны: верните меньше данных (итоги, ПЕРВЫЕ, отдельные поля).", MaxOutput/1024))
+		for jsonSize(out) > MaxOutput && len(out.Messages) > 0 {
+			out.Messages = out.Messages[:len(out.Messages)/2]
+		}
 	}
 	return nil, out, nil
 }

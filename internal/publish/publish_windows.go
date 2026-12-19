@@ -56,6 +56,10 @@ func Run(o Options) (string, error) {
 	original := string(originalBytes)
 	includeLine := regexp.MustCompile(`(?m)^[ \t]*` + regexp.QuoteMeta(include) + `[ \t]*\r?\n?`)
 
+	vrdPath := filepath.Join(pubDir, "default.vrd")
+	// Прежние файл базы и описание публикации: при ошибке они возвращаются вместе с httpd.conf.
+	prevSite, prevVrd := snapshot(site), snapshot(vrdPath)
+
 	text := original
 	if o.Remove {
 		text = includeLine.ReplaceAllString(original, "")
@@ -73,10 +77,13 @@ func Run(o Options) (string, error) {
 		if err := os.MkdirAll(pubDir, 0o755); err != nil {
 			return "", err
 		}
-		if err := os.WriteFile(filepath.Join(pubDir, "default.vrd"), []byte(vrd(o.Base, o.Server)), 0o644); err != nil {
+		if err := os.WriteFile(vrdPath, []byte(vrd(o.Base, o.Server)), 0o644); err != nil {
+			prevVrd.restore(vrdPath)
 			return "", err
 		}
 		if err := os.WriteFile(site, []byte(siteConf(o.Base, module, pubDir)), 0o644); err != nil {
+			prevVrd.restore(vrdPath)
+			prevSite.restore(site)
 			return "", err
 		}
 		if !includeLine.MatchString(original) {
@@ -87,7 +94,11 @@ func Run(o Options) (string, error) {
 		}
 	}
 
-	restore := func() { os.WriteFile(mainConf, originalBytes, 0o644) }
+	restore := func() {
+		os.WriteFile(mainConf, originalBytes, 0o644)
+		prevSite.restore(site)
+		prevVrd.restore(vrdPath)
+	}
 	if text != original {
 		// Копия делается один раз: она хранит httpd.conf, каким он был до первой публикации этой базы.
 		backup := mainConf + ".before-1c-" + o.Base
@@ -97,6 +108,7 @@ func Run(o Options) (string, error) {
 			}
 		}
 		if err := os.WriteFile(mainConf, []byte(text), 0o644); err != nil {
+			restore()
 			return "", err
 		}
 	}
@@ -116,7 +128,7 @@ func Run(o Options) (string, error) {
 
 	if o.Remove {
 		os.Remove(site)
-		os.Remove(filepath.Join(pubDir, "default.vrd"))
+		os.Remove(vrdPath)
 		return "Публикация " + o.Base + " снята.", nil
 	}
 	return probe(o.Base), nil

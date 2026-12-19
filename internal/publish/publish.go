@@ -68,6 +68,26 @@ func less(a, b []int) bool {
 	return len(a) < len(b)
 }
 
+// fileState — содержимое файла до изменения; existed = false, если файла не было.
+type fileState struct {
+	data    []byte
+	existed bool
+}
+
+func snapshot(path string) fileState {
+	data, err := os.ReadFile(path)
+	return fileState{data: data, existed: err == nil}
+}
+
+// restore возвращает файл в прежнее состояние: прежнее содержимое или отсутствие файла.
+func (s fileState) restore(path string) {
+	if s.existed {
+		os.WriteFile(path, s.data, 0o644)
+	} else {
+		os.Remove(path)
+	}
+}
+
 func xmlAttr(s string) string {
 	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;")
 	return r.Replace(s)

@@ -385,7 +385,8 @@ func TestLoginAndPublish(t *testing.T) {
 	if conn, _ = st.Load("mock"); string(conn.MaskKey) != string(key) {
 		t.Fatal("ключ меток сменился при повторном входе")
 	}
-	e.mustFail("login", map[string]any{"base": "mock", "url": "http://example.com/x"}, "локальным")
+	// Адрес из вызова не принимается: пароль уходит только на адрес подключения.
+	e.mustFail("login", map[string]any{"base": "mock", "url": "http://localhost:9999/x"}, "url")
 
 	f.set("x", 401, 0)
 	e.mustFail("login", map[string]any{"base": "other"}, "401")
@@ -399,6 +400,37 @@ func TestLoginAndPublish(t *testing.T) {
 		t.Fatalf("%+v %+v", pub, gotPublish)
 	}
 	e.mustFail("publish", map[string]any{"base": "../x"}, "недопустимое имя")
+	// Каталог Apache из вызова не принимается: из него запускается httpd.exe от администратора.
+	e.mustFail("publish", map[string]any{"base": "mock", "apacheRoot": `C:\tmp\a`}, "apacheRoot")
+	if gotPublish.ApacheRoot != "" {
+		t.Fatalf("каталог Apache передан: %q", gotPublish.ApacheRoot)
+	}
+}
+
+func TestOutputLimit(t *testing.T) {
+	e := newEnv(t, true)
+	long := strings.Repeat("я", 1000)
+	rows := make([]string, 1000)
+	for i := range rows {
+		rows[i] = `["` + long + `"]`
+	}
+	e.fake.set(`{"columns":["А"],"rows":[`+strings.Join(rows, ",")+`],"truncated":false,"limited":true}`, 200, 0)
+	var out QueryOutput
+	e.mustCall("query", map[string]any{"query": "ВЫБРАТЬ 1", "limit": 1000}, &out)
+	if len(out.Rows) == 0 || len(out.Rows) >= 1000 || !out.Truncated || !strings.Contains(out.Note, "КБ") || jsonSize(out) > MaxOutput {
+		t.Fatalf("строк %d, усечено %v, %q, размер %d", len(out.Rows), out.Truncated, out.Note, jsonSize(out))
+	}
+
+	huge := `"` + strings.Repeat("я", MaxOutput) + `"`
+	e.fake.set(`{"columns":["А"],"rows":[[`+huge+`]],"truncated":false,"limited":true}`, 200, 0)
+	e.mustFail("query", map[string]any{"query": "ВЫБРАТЬ 1"}, "одна строка")
+
+	e.fake.set(`{"success":true,"rolledBack":true,"context":{"Т":`+huge+`},"messages":["готово"]}`, 200, 0)
+	var ev EvalOutput
+	e.mustCall("eval", map[string]any{"code": "А = 1"}, &ev)
+	if ev.Context != nil || len(ev.Warnings) == 0 || !strings.Contains(ev.Warnings[len(ev.Warnings)-1], "не показаны") || ev.Messages[0] != "готово" {
+		t.Fatalf("%+v", ev.Warnings)
+	}
 }
 
 func TestBases(t *testing.T) {

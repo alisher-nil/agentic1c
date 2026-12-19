@@ -94,6 +94,22 @@ func TestTimeout(t *testing.T) {
 	}
 }
 
+func TestTooLarge(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunk := []byte(strings.Repeat("x", 1<<20))
+		for i := 0; i <= MaxResponse>>20; i++ {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	c, _ := New(srv.URL, "u", "p")
+	if err := c.Call(context.Background(), "version", nil, nil); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("ожидалась ошибка размера: %v", err)
+	}
+}
+
 func TestNoRedirect(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://example.com/", http.StatusFound)
