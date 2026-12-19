@@ -1,0 +1,59 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Тесты
+        run: go test ./...
+
+      - name: Версия
+        id: version
+        shell: bash
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "${GITHUB_REF_NAME}" != "v$v" ]]; then
+            echo "Тег ${GITHUB_REF_NAME} не совпадает с VERSION ($v)" >&2
+            exit 1
+          fi
+
+      - name: Сборка
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          flags="-s -w -X github.com/alisher-nil/agentic1c/internal/version.Version=${{ steps.version.outputs.version }}"
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$flags" -o dist/agentic1c.exe ./cmd/agentic1c
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$flags" -o dist/agentic1c-linux-amd64 ./cmd/agentic1c
+          cd dist && sha256sum agentic1c.exe agentic1c-linux-amd64 > SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agentic1c
+          path: dist/
+
+      - name: Релиз
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/agentic1c.exe dist/agentic1c-linux-amd64 dist/SHA256SUMS \
+            --title "agentic1c $GITHUB_REF_NAME" \
+            --notes "Изменения — в CHANGELOG.md. Расширение Agentic1C той же версии — в extension/Agentic1C."

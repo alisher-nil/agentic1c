@@ -1,0 +1,165 @@
+// Package service — клиент HTTP-сервиса расширения Agentic1C.
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"unicode/utf8"
+)
+
+// Client вызывает методы сервиса от имени пользователя 1С.
+type Client struct {
+	baseURL  string
+	user     string
+	password string
+	http     *http.Client
+}
+
+// New создаёт клиента. Адрес должен быть локальным: пароль передаётся по HTTP.
+func New(baseURL, user, password string) (*Client, error) {
+	if err := AssertLocal(baseURL); err != nil {
+		return nil, err
+	}
+	return &Client{
+		baseURL:  strings.TrimRight(baseURL, "/"),
+		user:     user,
+		password: password,
+		http: &http.Client{
+			// Перенаправление могло бы увести пароль на другой адрес.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			Transport:     &http.Transport{Proxy: nil},
+		},
+	}, nil
+}
+
+// ErrNotLocal — адрес сервиса не на этом компьютере.
+var ErrNotLocal = errors.New("адрес сервиса должен быть локальным: пароль передаётся по HTTP")
+
+// AssertLocal проверяет, что адрес указывает на этот компьютер.
+func AssertLocal(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") {
+		return ErrNotLocal
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return ErrNotLocal
+}
+
+// HTTPError — сервис ответил не 200. Detail может содержать данные базы: перед показом их скрывают.
+type HTTPError struct {
+	Status int
+	Detail string
+}
+
+func (e *HTTPError) Error() string {
+	switch e.Status {
+	case http.StatusUnauthorized:
+		return "сервис не принял имя или пароль (401): пользователь повторяет agentic1c login"
+	case http.StatusForbidden:
+		return "нет прав (403): пользователю 1С не назначена роль ag_ЧтениеДанных или ag_ВыполнениеКода"
+	case http.StatusNotFound:
+		return "сервис не найден (404): база не опубликована или расширение Agentic1C не загружено"
+	}
+	return fmt.Sprintf("сервис ответил %d: %s", e.Status, e.Detail)
+}
+
+// ErrTimeout — ответа нет за отведённое время. Работа на сервере при этом может продолжаться.
+var ErrTimeout = errors.New("ответа нет вовремя")
+
+const maxDetail = 2000
+
+// Call вызывает метод path. body == nil — GET, иначе POST с телом JSON. Ответ 200 разбирается в out,
+// числа без потери точности (json.Number).
+func (c *Client) Call(ctx context.Context, path string, body, out any) error {
+	method, reader := http.MethodGet, io.Reader(nil)
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		method, reader = http.MethodPost, bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+"/"+path, reader)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	}
+	req.SetBasicAuth(c.user, c.password)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return ErrTimeout
+		}
+		return fmt.Errorf("нет связи с сервисом: %w", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return ErrTimeout
+		}
+		return fmt.Errorf("ответ сервиса не прочитан: %w", err)
+	}
+
+	if resp.StatusCode == http.StatusOK {
+		if out == nil {
+			return nil
+		}
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber()
+		if err := dec.Decode(out); err != nil {
+			return fmt.Errorf("ответ сервиса не разобран: %w", err)
+		}
+		return nil
+	}
+	return &HTTPError{Status: resp.StatusCode, Detail: detail(data)}
+}
+
+// Ошибку оформляет расширение ({"error": ...}), а ошибку самой платформы — простым текстом.
+func detail(data []byte) string {
+	var e struct {
+		Error *string `json:"error"`
+	}
+	text := string(data)
+	if json.Unmarshal(data, &e) == nil && e.Error != nil {
+		text = *e.Error
+	}
+	text = strings.TrimSpace(text)
+	if utf8.RuneCountInString(text) > maxDetail {
+		text = string([]rune(text)[:maxDetail]) + "…"
+	}
+	return text
+}
+
+// Info — ответ /version.
+type Info struct {
+	Service  string `json:"service"`
+	Version  string `json:"version"`
+	API      int    `json:"api"`
+	User     string `json:"user"`
+	SafeMode bool   `json:"safeMode"`
+}
+
+// Version спрашивает версию расширения и пользователя, под которым идёт работа.
+func (c *Client) Version(ctx context.Context) (Info, error) {
+	var info Info
+	err := c.Call(ctx, "version", nil, &info)
+	return info, err
+}

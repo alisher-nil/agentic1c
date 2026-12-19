@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:Role xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="f1164dbb-44e6-4088-b564-0bb134f2c905">
+  <name>ag_ВыполнениеКода</name>
+  <synonym>
+    <key>ru</key>
+    <value>Agentic 1C: выполнение кода</value>
+  </synonym>
+</mdclass:Role>

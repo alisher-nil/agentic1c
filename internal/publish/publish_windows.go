@@ -1,0 +1,180 @@
+//go:build windows
+
+package publish
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
+)
+
+// Run создаёт или снимает публикацию, проверяет настройки Apache и перезапускает службу.
+// При ошибке возвращает прежний httpd.conf. Возвращает сообщение для пользователя.
+func Run(o Options) (string, error) {
+	if o.Server == "" {
+		o.Server = "localhost"
+	}
+	if o.ServiceName == "" {
+		o.ServiceName = "Apache2.4"
+	}
+	if !o.NoRestart && !windows.GetCurrentProcessToken().IsElevated() {
+		return "", fmt.Errorf("нужны права администратора: команда перезапускает службу Apache")
+	}
+
+	root, err := filepath.Abs(o.ApacheRoot)
+	if err != nil {
+		return "", err
+	}
+	httpd := filepath.Join(root, "bin", "httpd.exe")
+	mainConf := filepath.Join(root, "conf", "httpd.conf")
+	site := filepath.Join(root, "conf", "extra", "1c-"+o.Base+".conf")
+	pubDir := filepath.Join(root, "1c", o.Base)
+	include := "Include conf/extra/1c-" + o.Base + ".conf"
+
+	originalBytes, err := os.ReadFile(mainConf)
+	if err != nil {
+		return "", fmt.Errorf("не прочитан httpd.conf: %w", err)
+	}
+	original := string(originalBytes)
+	includeLine := regexp.MustCompile(`(?m)^[ \t]*` + regexp.QuoteMeta(include) + `[ \t]*\r?\n?`)
+
+	text := original
+	if o.Remove {
+		text = includeLine.ReplaceAllString(original, "")
+	} else {
+		bin := o.PlatformBin
+		if bin == "" {
+			if bin, err = FindPlatformBin(); err != nil {
+				return "", err
+			}
+		}
+		module := filepath.Join(bin, "wsap24.dll")
+		if _, err := os.Stat(module); err != nil {
+			return "", fmt.Errorf("не найден %s: установите модули расширения веб-сервера 1С", module)
+		}
+		if err := os.MkdirAll(pubDir, 0o755); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(filepath.Join(pubDir, "default.vrd"), []byte(vrd(o.Base, o.Server)), 0o644); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(site, []byte(siteConf(o.Base, module, pubDir)), 0o644); err != nil {
+			return "", err
+		}
+		if !includeLine.MatchString(original) {
+			if !strings.HasSuffix(text, "\n") {
+				text += "\r\n"
+			}
+			text += include + "\r\n"
+		}
+	}
+
+	restore := func() { os.WriteFile(mainConf, originalBytes, 0o644) }
+	if text != original {
+		if err := os.WriteFile(mainConf+".before-1c-"+o.Base, originalBytes, 0o644); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(mainConf, []byte(text), 0o644); err != nil {
+			return "", err
+		}
+	}
+
+	if out, err := exec.Command(httpd, "-t").CombinedOutput(); err != nil {
+		restore()
+		return "", fmt.Errorf("Apache не принял настройки, httpd.conf возвращён в прежнее состояние:\n%s", out)
+	}
+	if o.NoRestart {
+		return "Настройки записаны и проверены, Apache не перезапущен.", nil
+	}
+	if err := restartService(o.ServiceName); err != nil {
+		restore()
+		_ = startService(o.ServiceName)
+		return "", fmt.Errorf("Apache не запустился с новыми настройками, httpd.conf возвращён в прежнее состояние: %w", err)
+	}
+
+	if o.Remove {
+		os.Remove(site)
+		os.Remove(filepath.Join(pubDir, "default.vrd"))
+		return "Публикация " + o.Base + " снята.", nil
+	}
+	return probe(o.Base), nil
+}
+
+func probe(base string) string {
+	client := &http.Client{Timeout: 120 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	resp, err := client.Get("http://localhost/" + base + "/hs/agentic1c/version")
+	if err != nil {
+		return fmt.Sprintf("Публикация %s создана, но сервис не ответил: %v", base, err)
+	}
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		return fmt.Sprintf("Публикация %s работает: сервис просит пароль.", base)
+	case http.StatusOK:
+		return fmt.Sprintf("Публикация %s работает, но сервис отвечает без пароля. Проверьте пользователей базы.", base)
+	}
+	return fmt.Sprintf("Публикация %s создана, но сервис ответил кодом %d.", base, resp.StatusCode)
+}
+
+func restartService(name string) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(name)
+	if err != nil {
+		return fmt.Errorf("служба %s: %w", name, err)
+	}
+	defer s.Close()
+	if st, err := s.Query(); err == nil && st.State != svc.Stopped {
+		if _, err := s.Control(svc.Stop); err != nil {
+			return fmt.Errorf("служба %s не остановлена: %w", name, err)
+		}
+		if err := waitState(s, svc.Stopped); err != nil {
+			return err
+		}
+	}
+	if err := s.Start(); err != nil {
+		return fmt.Errorf("служба %s не запущена: %w", name, err)
+	}
+	return waitState(s, svc.Running)
+}
+
+func startService(name string) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(name)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	return s.Start()
+}
+
+func waitState(s *mgr.Service, want svc.State) error {
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		st, err := s.Query()
+		if err != nil {
+			return err
+		}
+		if st.State == want {
+			return nil
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return fmt.Errorf("служба не перешла в нужное состояние за 60 с")
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="1af9e036-86d0-4634-ae3a-fb414ad47290">
+  <name>ag_Сервис</name>
+  <synonym>
+    <key>ru</key>
+    <value>Agentic 1C: сервис</value>
+  </synonym>
+  <server>true</server>
+  <externalConnection>true</externalConnection>
+  <clientOrdinaryApplication>true</clientOrdinaryApplication>
+</mdclass:CommonModule>

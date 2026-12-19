@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:Role xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="44d45b32-3b4e-4622-b50f-3cc879f7ab76">
+  <name>ag_ЧтениеДанных</name>
+  <synonym>
+    <key>ru</key>
+    <value>Agentic 1C: чтение данных</value>
+  </synonym>
+</mdclass:Role>

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:Configuration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" xmlns:mdclassExtension="http://g5.1c.ru/v8/dt/metadata/mdclass/extension" uuid="d2199ed1-b54a-4645-9a9f-26760ef6f08a">
+  <name>Agentic1C</name>
+  <synonym>
+    <key>ru</key>
+    <value>Agentic 1C</value>
+  </synonym>
+  <comment>Запросы к базе и выполнение кода для агента разработки. В боевую базу не ставить.</comment>
+  <objectBelonging>Adopted</objectBelonging>
+  <extension xsi:type="mdclassExtension:ConfigurationExtension">
+    <defaultRunMode>Checked</defaultRunMode>
+    <usePurposes>Checked</usePurposes>
+    <commandInterface>Extended</commandInterface>
+    <mainSectionCommandInterface>Extended</mainSectionCommandInterface>
+    <defaultLanguage>Checked</defaultLanguage>
+    <defaultRoles>Extended</defaultRoles>
+  </extension>
+  <containedObjects classId="9cd510cd-abfc-11d4-9434-004095e12fc7" objectId="1015a4d3-d7cf-4246-85c4-e432a5e8f8f3"/>
+  <containedObjects classId="9fcd25a0-4822-11d4-9414-008048da11f9" objectId="55a94483-1c64-4948-a970-c1126df1c9b9"/>
+  <containedObjects classId="e3687481-0a87-462c-a166-9f34594f9bba" objectId="615fece8-b363-4253-be2b-e82e5ce09e8c"/>
+  <containedObjects classId="9de14907-ec23-4a07-96f0-85521cb6b53b" objectId="946ed3db-f133-4f37-be5d-ea32624fe580"/>
+  <containedObjects classId="51f2d5d8-ea4d-4064-8892-82951750031e" objectId="51eb31d7-49a2-403e-a17b-c576652d645b"/>
+  <containedObjects classId="e68182ea-4237-4383-967f-90c1e3370bc7" objectId="c58efd8d-af06-4511-9147-a38a391e370a"/>
+  <containedObjects classId="fb282519-d103-4dd3-bc12-cb271d631dfc" objectId="a5acd138-0ee8-4d57-984a-8c5e5e8de9c5"/>
+  <keepMappingToExtendedConfigurationObjectsByIDs>true</keepMappingToExtendedConfigurationObjectsByIDs>
+  <namePrefix>ag_</namePrefix>
+  <configurationExtensionCompatibilityMode>8.3.21</configurationExtensionCompatibilityMode>
+  <configurationExtensionPurpose>AddOn</configurationExtensionPurpose>
+  <defaultRunMode>ManagedApplication</defaultRunMode>
+  <usePurposes>PersonalComputer</usePurposes>
+  <scriptVariant>Russian</scriptVariant>
+  <version>0.1.0</version>
+  <defaultLanguage>Language.Русский</defaultLanguage>
+  <languages uuid="fbe71603-3c8a-4e96-b371-3ec64d389fdf" extendedConfigurationObject="2c7fb663-11bf-4edc-b036-4e861fef613c">
+    <name>Русский</name>
+    <objectBelonging>Adopted</objectBelonging>
+    <extension xsi:type="mdclassExtension:LanguageExtension">
+      <extendedConfigurationObject>Checked</extendedConfigurationObject>
+      <languageCode>Checked</languageCode>
+    </extension>
+    <languageCode>ru</languageCode>
+  </languages>
+  <roles>Role.ag_ЧтениеДанных</roles>
+  <roles>Role.ag_ВыполнениеКода</roles>
+  <commonModules>CommonModule.ag_Сервис</commonModules>
+  <httpServices>HTTPService.ag_API</httpServices>
+</mdclass:Configuration>

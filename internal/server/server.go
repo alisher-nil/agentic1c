@@ -1,0 +1,410 @@
+// Package server — сервер MCP: инструменты для запросов к базе 1С и выполнения кода в ней.
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/alisher-nil/agentic1c/internal/mask"
+	"github.com/alisher-nil/agentic1c/internal/params"
+	"github.com/alisher-nil/agentic1c/internal/service"
+	"github.com/alisher-nil/agentic1c/internal/store"
+	"github.com/alisher-nil/agentic1c/internal/version"
+)
+
+// Options — настройки сервера.
+type Options struct {
+	Store store.Store
+	// NoMask показывает данные без меток. Включает только пользователь, в настройках запуска.
+	NoMask bool
+	// Timeout — ожидание ответа базы по умолчанию.
+	Timeout time.Duration
+}
+
+const instructions = `Инструменты работают с базой 1С через расширение Agentic1C.
+- query — запрос на языке запросов 1С. Ссылка в ответе — {type, value, text}; её можно передать параметром следующего запроса как есть. Дата в параметре — {"type":"Дата","value":"2025-01-31T00:00:00"}.
+- eval — код или выражение на сервере базы. Изменения данных откатываются. Вернуть данные из кода — Контекст.Вставить("Имя", Значение).
+- eval_commit — то же, но изменения остаются в базе. Только по просьбе пользователя.
+- Откат не отменяет файлы, обращения к другим системам и фоновые задания.
+- Личные данные скрыты метками «Вид#…»: одинаковые значения — одинаковые метки.
+- Нет ответа вовремя — не повторять: запрос или код может продолжать работать на сервере.`
+
+// New создаёт сервер с инструментами.
+func New(opts Options) *mcp.Server {
+	if opts.Timeout <= 0 {
+		opts.Timeout = 120 * time.Second
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "agentic1c", Title: "Agentic 1C", Version: version.Version},
+		&mcp.ServerOptions{Instructions: instructions})
+	h := &handlers{opts: opts}
+
+	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)}
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "bases",
+		Title:       "Базы 1С",
+		Description: "Список подключений: адрес, пользователь, версия расширения Agentic1C. Проверяет связь с каждой базой.",
+		Annotations: readOnly,
+	}, h.bases)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "query",
+		Title:       "Запрос к базе 1С",
+		Description: "Выполняет запрос на языке запросов 1С и возвращает строки. Данные не меняет. Лимит ставится в сам запрос, кроме запросов с итогами и объединением с порядком или без дублей.",
+		Annotations: readOnly,
+	}, h.query)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "check_query",
+		Title:       "Проверка запроса 1С",
+		Description: "Проверяет текст запроса, не выполняя его.",
+		Annotations: readOnly,
+	}, h.checkQuery)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "eval",
+		Title:       "Код в базе 1С (с откатом)",
+		Description: "Выполняет операторы (code) или вычисляет выражение (expression) на сервере базы. Изменения данных откатываются. Вернуть данные из кода: Контекст.Вставить(\"Имя\", Значение).",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(true)},
+	}, h.eval)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "check_code",
+		Title:       "Проверка кода 1С",
+		Description: "Проверяет синтаксис операторов, не выполняя их.",
+		Annotations: readOnly,
+	}, h.checkCode)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "eval_commit",
+		Title:       "Код в базе 1С (с записью)",
+		Description: "Выполняет операторы или выражение, изменения данных остаются в базе. Только по просьбе пользователя.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(true)},
+	}, h.evalCommit)
+	return s
+}
+
+func ptr[T any](v T) *T { return &v }
+
+type handlers struct {
+	opts Options
+}
+
+// session — подключение и маскировщик для одного вызова.
+type session struct {
+	conn   store.Connection
+	client *service.Client
+	mask   *mask.Masker
+}
+
+func (h *handlers) open(base string) (*session, error) {
+	if base == "" {
+		names, err := h.opts.Store.List()
+		if err != nil {
+			return nil, err
+		}
+		switch len(names) {
+		case 0:
+			return nil, errors.New("нет ни одного подключения: пользователь выполняет в своём терминале agentic1c login <база>")
+		case 1:
+			base = names[0]
+		default:
+			return nil, fmt.Errorf("подключений несколько, укажите base: %s", strings.Join(names, ", "))
+		}
+	}
+	conn, err := h.opts.Store.Load(base)
+	if err != nil {
+		return nil, err
+	}
+	client, err := service.New(conn.URL, conn.User, conn.Password)
+	if err != nil {
+		return nil, err
+	}
+	key := conn.MaskKey
+	if h.opts.NoMask {
+		key = nil
+	}
+	return &session{conn: conn, client: client, mask: mask.New(key)}, nil
+}
+
+func (h *handlers) timeout(sec int) time.Duration {
+	if sec > 0 {
+		return time.Duration(sec) * time.Second
+	}
+	return h.opts.Timeout
+}
+
+// call вызывает метод и переводит ошибку в понятный текст без личных данных.
+func (s *session) call(ctx context.Context, timeout time.Duration, path string, body, out any, onTimeout string) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := s.client.Call(ctx, path, body, out)
+	if errors.Is(err, service.ErrTimeout) {
+		return fmt.Errorf("ответа нет %d с. %s", int(timeout.Seconds()), onTimeout)
+	}
+	if err != nil {
+		return errors.New(s.mask.Text(err.Error()))
+	}
+	return nil
+}
+
+const (
+	queryTimeoutHint = "Запрос продолжает работать на сервере: не повторять его, а сузить отбор."
+	codeTimeoutHint  = "Код мог продолжить работу на сервере: не повторять, сначала проверить результат."
+)
+
+// --- bases ---
+
+type BasesInput struct{}
+
+type BaseInfo struct {
+	Name       string `json:"name"`
+	URL        string `json:"url,omitempty"`
+	User       string `json:"user,omitempty"`
+	Extension  string `json:"extension,omitempty" jsonschema:"Версия расширения Agentic1C в базе"`
+	API        int    `json:"api,omitempty"`
+	Compatible bool   `json:"compatible"`
+	SafeMode   bool   `json:"safeMode"`
+	Error      string `json:"error,omitempty"`
+}
+
+type BasesOutput struct {
+	Program string     `json:"program" jsonschema:"Версия программы agentic1c"`
+	Bases   []BaseInfo `json:"bases"`
+}
+
+func (h *handlers) bases(ctx context.Context, _ *mcp.CallToolRequest, _ BasesInput) (*mcp.CallToolResult, BasesOutput, error) {
+	out := BasesOutput{Program: version.Version, Bases: []BaseInfo{}}
+	names, err := h.opts.Store.List()
+	if err != nil {
+		return nil, out, err
+	}
+	for _, name := range names {
+		info := BaseInfo{Name: name}
+		s, err := h.open(name)
+		if err == nil {
+			info.URL, info.User = s.conn.URL, s.conn.User
+			var v service.Info
+			err = s.call(ctx, 15*time.Second, "version", nil, &v, "")
+			info.Extension, info.API, info.SafeMode = v.Version, v.API, v.SafeMode
+			info.Compatible = err == nil && v.API == version.API
+			if err == nil && v.User != "" {
+				info.User = v.User
+			}
+		}
+		if err != nil {
+			info.Error = err.Error()
+		} else if !info.Compatible {
+			info.Error = fmt.Sprintf("протокол расширения %d, программа ждёт %d: обновите расширение или программу", info.API, version.API)
+		}
+		out.Bases = append(out.Bases, info)
+	}
+	return nil, out, nil
+}
+
+// --- query ---
+
+type QueryInput struct {
+	Base       string         `json:"base,omitempty" jsonschema:"Имя подключения. Можно не указывать, если подключение одно."`
+	Query      string         `json:"query" jsonschema:"Текст запроса на языке запросов 1С. В пакете возвращается результат последнего запроса."`
+	Parameters map[string]any `json:"parameters,omitempty" jsonschema:"Параметры запроса: строка, число, булево, массив или структура {type, value}. Дата: {\"type\":\"Дата\",\"value\":\"2025-01-31T00:00:00\"}. Ссылка: как пришла в ответе."`
+	Limit      int            `json:"limit,omitempty" jsonschema:"Наибольшее число строк, от 1 до 1000, по умолчанию 100."`
+	TimeoutSec int            `json:"timeoutSec,omitempty" jsonschema:"Сколько секунд ждать ответа, по умолчанию 120."`
+}
+
+type QueryOutput struct {
+	Columns    []string `json:"columns"`
+	Rows       [][]any  `json:"rows" jsonschema:"Строки в порядке колонок. Ссылка: {type, value, text}."`
+	Truncated  bool     `json:"truncated" jsonschema:"В базе есть ещё строки сверх лимита."`
+	Limited    bool     `json:"limited" jsonschema:"Лимит поставлен в сам запрос: лишние строки сервер не выбирал."`
+	Masked     bool     `json:"masked" jsonschema:"Личные данные скрыты метками."`
+	DurationMs int64    `json:"durationMs"`
+	Note       string   `json:"note,omitempty"`
+}
+
+type queryAnswer struct {
+	Columns    []string `json:"columns"`
+	Rows       [][]any  `json:"rows"`
+	Truncated  bool     `json:"truncated"`
+	Limited    bool     `json:"limited"`
+	DurationMs int64    `json:"duration_ms"`
+}
+
+func (h *handlers) query(ctx context.Context, _ *mcp.CallToolRequest, in QueryInput) (*mcp.CallToolResult, QueryOutput, error) {
+	var out QueryOutput
+	if strings.TrimSpace(in.Query) == "" {
+		return nil, out, errors.New("текст запроса пуст")
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 1000 {
+		return nil, out, errors.New("limit — не больше 1000 строк")
+	}
+	values, err := params.Normalize(in.Parameters)
+	if err != nil {
+		return nil, out, err
+	}
+	s, err := h.open(in.Base)
+	if err != nil {
+		return nil, out, err
+	}
+	var a queryAnswer
+	body := map[string]any{"query": in.Query, "limit": limit, "parameters": values}
+	if err := s.call(ctx, h.timeout(in.TimeoutSec), "query", body, &a, queryTimeoutHint); err != nil {
+		return nil, out, err
+	}
+
+	out = QueryOutput{Columns: a.Columns, Rows: make([][]any, 0, len(a.Rows)), Truncated: a.Truncated,
+		Limited: a.Limited, Masked: s.mask.Enabled(), DurationMs: a.DurationMs}
+	if out.Columns == nil {
+		out.Columns = []string{}
+	}
+	for _, row := range a.Rows {
+		line := make([]any, len(row))
+		for i, v := range row {
+			name := ""
+			if i < len(a.Columns) {
+				name = a.Columns[i]
+			}
+			line[i] = s.mask.Value(v, name)
+		}
+		out.Rows = append(out.Rows, line)
+	}
+	if a.Truncated {
+		out.Note = fmt.Sprintf("Показаны первые %d строк, в базе есть ещё.", limit)
+		if !a.Limited {
+			out.Note += " Сервер выбрал их все: в запрос с итогами или объединением отбор и ПЕРВЫЕ ставить самому."
+		}
+	}
+	return nil, out, nil
+}
+
+// --- check_query, check_code ---
+
+type CheckQueryInput struct {
+	Base  string `json:"base,omitempty" jsonschema:"Имя подключения. Можно не указывать, если подключение одно."`
+	Query string `json:"query" jsonschema:"Текст запроса на языке запросов 1С."`
+}
+
+type CheckCodeInput struct {
+	Base string `json:"base,omitempty" jsonschema:"Имя подключения. Можно не указывать, если подключение одно."`
+	Code string `json:"code" jsonschema:"Операторы на встроенном языке 1С."`
+}
+
+type CheckOutput struct {
+	Valid bool   `json:"valid"`
+	Error string `json:"error,omitempty"`
+}
+
+type checkAnswer struct {
+	Valid bool   `json:"valid"`
+	Error string `json:"error"`
+}
+
+func (h *handlers) checkQuery(ctx context.Context, _ *mcp.CallToolRequest, in CheckQueryInput) (*mcp.CallToolResult, CheckOutput, error) {
+	return h.check(ctx, in.Base, "check-query", map[string]any{"query": in.Query})
+}
+
+func (h *handlers) checkCode(ctx context.Context, _ *mcp.CallToolRequest, in CheckCodeInput) (*mcp.CallToolResult, CheckOutput, error) {
+	return h.check(ctx, in.Base, "check-code", map[string]any{"code": in.Code})
+}
+
+func (h *handlers) check(ctx context.Context, base, path string, body map[string]any) (*mcp.CallToolResult, CheckOutput, error) {
+	var out CheckOutput
+	s, err := h.open(base)
+	if err != nil {
+		return nil, out, err
+	}
+	var a checkAnswer
+	if err := s.call(ctx, h.opts.Timeout, path, body, &a, ""); err != nil {
+		return nil, out, err
+	}
+	return nil, CheckOutput{Valid: a.Valid, Error: s.mask.Text(a.Error)}, nil
+}
+
+// --- eval, eval_commit ---
+
+type EvalInput struct {
+	Base       string `json:"base,omitempty" jsonschema:"Имя подключения. Можно не указывать, если подключение одно."`
+	Code       string `json:"code,omitempty" jsonschema:"Операторы на встроенном языке 1С. Вернуть данные: Контекст.Вставить(\"Имя\", Значение)."`
+	Expression string `json:"expression,omitempty" jsonschema:"Одно выражение, его значение вернётся в result. Указывается вместо code."`
+	TimeoutSec int    `json:"timeoutSec,omitempty" jsonschema:"Сколько секунд ждать ответа, по умолчанию 120."`
+}
+
+type EvalOutput struct {
+	Success    bool     `json:"success"`
+	Type       string   `json:"type,omitempty" jsonschema:"Тип значения выражения."`
+	Result     any      `json:"result,omitempty" jsonschema:"Значение выражения."`
+	Context    any      `json:"context,omitempty" jsonschema:"Что код положил в Контекст."`
+	Error      string   `json:"error,omitempty"`
+	RolledBack bool     `json:"rolledBack" jsonschema:"Изменения данных отменены."`
+	Committed  bool     `json:"committed" jsonschema:"Вызов с записью: изменения оставлены в базе."`
+	Messages   []string `json:"messages" jsonschema:"Сообщения пользователю (Сообщить)."`
+	DurationMs int64    `json:"durationMs"`
+	Warnings   []string `json:"warnings,omitempty"`
+}
+
+type codeAnswer struct {
+	Success               bool     `json:"success"`
+	Type                  string   `json:"type"`
+	Result                any      `json:"result"`
+	Context               any      `json:"context"`
+	Error                 string   `json:"error"`
+	RolledBack            bool     `json:"rolledBack"`
+	UnfinishedTransaction bool     `json:"unfinishedTransaction"`
+	Messages              []string `json:"messages"`
+	DurationMs            int64    `json:"duration_ms"`
+}
+
+func (h *handlers) eval(ctx context.Context, _ *mcp.CallToolRequest, in EvalInput) (*mcp.CallToolResult, EvalOutput, error) {
+	return h.run(ctx, in, false)
+}
+
+func (h *handlers) evalCommit(ctx context.Context, _ *mcp.CallToolRequest, in EvalInput) (*mcp.CallToolResult, EvalOutput, error) {
+	return h.run(ctx, in, true)
+}
+
+func (h *handlers) run(ctx context.Context, in EvalInput, commit bool) (*mcp.CallToolResult, EvalOutput, error) {
+	var out EvalOutput
+	hasCode, hasExpr := strings.TrimSpace(in.Code) != "", strings.TrimSpace(in.Expression) != ""
+	if hasCode == hasExpr {
+		return nil, out, errors.New("укажите code или expression, одно из двух")
+	}
+	s, err := h.open(in.Base)
+	if err != nil {
+		return nil, out, err
+	}
+	body := map[string]any{"commit": commit}
+	if hasExpr {
+		body["expression"] = in.Expression
+	} else {
+		body["code"] = in.Code
+	}
+	var a codeAnswer
+	if err := s.call(ctx, h.timeout(in.TimeoutSec), "code", body, &a, codeTimeoutHint); err != nil {
+		return nil, out, err
+	}
+
+	out = EvalOutput{
+		Success:    a.Success,
+		Type:       a.Type,
+		Result:     s.mask.Value(a.Result, ""),
+		Context:    s.mask.Value(a.Context, ""),
+		Error:      s.mask.Text(a.Error),
+		RolledBack: a.RolledBack,
+		Committed:  commit && !a.RolledBack,
+		Messages:   make([]string, 0, len(a.Messages)),
+		DurationMs: a.DurationMs,
+	}
+	for _, m := range a.Messages {
+		out.Messages = append(out.Messages, s.mask.Text(m))
+	}
+	if !commit && !a.RolledBack {
+		out.Warnings = append(out.Warnings, "Код сам завершил транзакцию, отката не было: изменения могли остаться в базе.")
+	}
+	if a.UnfinishedTransaction {
+		out.Warnings = append(out.Warnings, "Код не завершил свою транзакцию, она отменена: часть изменений не сохранена.")
+	}
+	return nil, out, nil
+}

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:HTTPService xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="8a12be66-e7e9-4e39-a884-913b9715ca9c">
+  <name>ag_API</name>
+  <synonym>
+    <key>ru</key>
+    <value>Agentic 1C</value>
+  </synonym>
+  <rootURL>agentic1c</rootURL>
+  <reuseSessions>AutoUse</reuseSessions>
+  <sessionMaxAge>20</sessionMaxAge>
+  <urlTemplates uuid="357a8d45-e2f8-4875-b38e-1e95b8f6dca3">
+    <name>Версия</name>
+    <template>/version</template>
+    <methods uuid="3c69f00f-f14f-4340-812a-92706c6b0a5d">
+      <name>GET</name>
+      <handler>ВерсияGET</handler>
+    </methods>
+  </urlTemplates>
+  <urlTemplates uuid="7ecc088c-3580-4758-b83d-f3fc29147020">
+    <name>Запрос</name>
+    <template>/query</template>
+    <methods uuid="e9336dd4-28d2-423c-b01e-b5bebdea19cb">
+      <name>POST</name>
+      <httpMethod>POST</httpMethod>
+      <handler>ЗапросPOST</handler>
+    </methods>
+  </urlTemplates>
+  <urlTemplates uuid="1c2a6d3d-7cb7-46a3-bb19-afc84732128e">
+    <name>ПроверкаЗапроса</name>
+    <template>/check-query</template>
+    <methods uuid="f4f1644d-270f-4318-ae61-1a0b336db686">
+      <name>POST</name>
+      <httpMethod>POST</httpMethod>
+      <handler>ПроверкаЗапросаPOST</handler>
+    </methods>
+  </urlTemplates>
+  <urlTemplates uuid="31eba247-1587-4d75-b0d1-e6e9c44702f3">
+    <name>Код</name>
+    <template>/code</template>
+    <methods uuid="6e83a105-3f27-457b-bc0a-aefe165493b1">
+      <name>POST</name>
+      <httpMethod>POST</httpMethod>
+      <handler>КодPOST</handler>
+    </methods>
+  </urlTemplates>
+  <urlTemplates uuid="d99cd064-97cb-4aef-ae09-55ac2f42fd06">
+    <name>ПроверкаКода</name>
+    <template>/check-code</template>
+    <methods uuid="8dde2bdf-ce02-466d-b77f-774d640dcc4a">
+      <name>POST</name>
+      <httpMethod>POST</httpMethod>
+      <handler>ПроверкаКодаPOST</handler>
+    </methods>
+  </urlTemplates>
+</mdclass:HTTPService>
