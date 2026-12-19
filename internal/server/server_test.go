@@ -14,6 +14,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/alisher-nil/agentic1c/internal/account"
+	"github.com/alisher-nil/agentic1c/internal/publish"
+	"github.com/alisher-nil/agentic1c/internal/service"
 	"github.com/alisher-nil/agentic1c/internal/store"
 )
 
@@ -137,7 +140,7 @@ func TestTools(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 	}
-	if strings.Join(names, ",") != "bases,check_code,check_query,eval,eval_commit,query" {
+	if strings.Join(names, ",") != "bases,check_code,check_query,eval,eval_commit,login,publish,query" {
 		t.Fatalf("инструменты: %v", names)
 	}
 }
@@ -341,6 +344,61 @@ func TestFailures(t *testing.T) {
 	e.mustFail("query", map[string]any{"query": "ВЫБРАТЬ 1", "base": "нет"}, "недопустимое имя")
 	e.mustFail("query", map[string]any{"query": "ВЫБРАТЬ 1", "base": "none"}, "не настроено")
 	e.mustFail("query", q, "несколько, укажите base: mock, remote")
+}
+
+func TestLoginAndPublish(t *testing.T) {
+	f := &fake1C{status: 200, reply: `{"service":"agentic1c","version":"0.1.0","api":1,"user":"Claude"}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	st := store.NewMemoryStore()
+
+	var gotPublish publish.Options
+	opts := Options{
+		Store: st,
+		// Вместо окна Windows — «пользователь» вводит учётные данные сам.
+		Login: func(ctx context.Context, s store.Store, base, url, user string) (service.Info, error) {
+			if url == "" {
+				url = srv.URL + "/" + base + "/hs/agentic1c"
+			}
+			return account.Save(ctx, s, base, url, "Claude", "учебный")
+		},
+		Publish: func(o publish.Options) (string, error) { gotPublish = o; return "Публикация mock работает.", nil },
+	}
+	ctx := context.Background()
+	ct, sTransport := mcp.NewInMemoryTransports()
+	ss, _ := New(opts).Connect(ctx, sTransport, nil)
+	cs, _ := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
+	defer func() { cs.Close(); ss.Close() }()
+	e := &env{t: t, fake: f, store: st, cs: cs}
+
+	var out LoginOutput
+	e.mustCall("login", map[string]any{"base": "mock"}, &out)
+	if out.User != "Claude" || out.Extension != "0.1.0" || !out.Compatible {
+		t.Fatalf("%+v", out)
+	}
+	conn, err := st.Load("mock")
+	if err != nil || conn.Password != "учебный" || len(conn.MaskKey) != 32 {
+		t.Fatalf("подключение не сохранено: %+v %v", conn, err)
+	}
+	key := conn.MaskKey
+	e.mustCall("login", map[string]any{"base": "mock"}, &out)
+	if conn, _ = st.Load("mock"); string(conn.MaskKey) != string(key) {
+		t.Fatal("ключ меток сменился при повторном входе")
+	}
+	e.mustFail("login", map[string]any{"base": "mock", "url": "http://example.com/x"}, "локальным")
+
+	f.set("x", 401, 0)
+	e.mustFail("login", map[string]any{"base": "other"}, "401")
+	if _, err := st.Load("other"); err == nil {
+		t.Fatal("сохранено подключение с неверным паролем")
+	}
+
+	var pub PublishOutput
+	e.mustCall("publish", map[string]any{"base": "mock", "remove": true}, &pub)
+	if pub.Message == "" || gotPublish.Base != "mock" || !gotPublish.Remove {
+		t.Fatalf("%+v %+v", pub, gotPublish)
+	}
+	e.mustFail("publish", map[string]any{"base": "../x"}, "недопустимое имя")
 }
 
 func TestBases(t *testing.T) {

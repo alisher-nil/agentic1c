@@ -1,0 +1,89 @@
+// Package account сохраняет подключение к базе после проверки связи с сервисом.
+package account
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/alisher-nil/agentic1c/internal/credprompt"
+	"github.com/alisher-nil/agentic1c/internal/service"
+	"github.com/alisher-nil/agentic1c/internal/store"
+)
+
+// DefaultURL — адрес сервиса при публикации командой publish.
+func DefaultURL(base string) string {
+	return "http://localhost/" + base + "/hs/agentic1c"
+}
+
+// Save проверяет имя и пароль вызовом /version и сохраняет подключение.
+// Ключ меток сохраняется при смене пароля, чтобы метки остались прежними.
+func Save(ctx context.Context, st store.Store, base, url, user, password string) (service.Info, error) {
+	if err := store.ValidateBase(base); err != nil {
+		return service.Info{}, err
+	}
+	if url == "" {
+		url = DefaultURL(base)
+	}
+	client, err := service.New(url, user, password)
+	if err != nil {
+		return service.Info{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	info, err := client.Version(ctx)
+	if errors.Is(err, service.ErrTimeout) {
+		return info, fmt.Errorf("подключение не сохранено: сервис не ответил за 60 с")
+	}
+	if err != nil {
+		return info, fmt.Errorf("подключение не сохранено: %w", err)
+	}
+
+	var key []byte
+	if old, err := st.Load(base); err == nil && len(old.MaskKey) > 0 {
+		key = old.MaskKey
+	} else {
+		key = make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			return info, err
+		}
+	}
+	if err := st.Save(store.Connection{Base: base, URL: url, User: user, Password: password, MaskKey: key}); err != nil {
+		return info, err
+	}
+	return info, nil
+}
+
+// PromptAndSave спрашивает имя и пароль в системном окне и сохраняет подключение.
+// Имя по умолчанию — из прежнего подключения. Пароль не покидает программу.
+func PromptAndSave(ctx context.Context, st store.Store, base, url, user string) (service.Info, error) {
+	if err := store.ValidateBase(base); err != nil {
+		return service.Info{}, err
+	}
+	if old, err := st.Load(base); err == nil {
+		if user == "" {
+			user = old.User
+		}
+		if url == "" {
+			url = old.URL
+		}
+	}
+	message := fmt.Sprintf("Пользователь 1С базы %s. Пароль сохранится зашифрованным и доступен только вам.", base)
+	for {
+		cred, err := credprompt.Prompt("agentic1c: вход в базу "+base, message, user)
+		if err != nil {
+			return service.Info{}, err
+		}
+		info, err := Save(ctx, st, base, url, cred.User, cred.Password)
+		var herr *service.HTTPError
+		if errors.As(err, &herr) && herr.Status == 401 {
+			// Неверный пароль — спросить ещё раз, сохранив введённое имя.
+			user = cred.User
+			message = "Сервис не принял имя или пароль. Попробуйте ещё раз."
+			continue
+		}
+		return info, err
+	}
+}

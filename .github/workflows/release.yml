@@ -56,4 +56,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/agentic1c.exe dist/agentic1c-linux-amd64 dist/SHA256SUMS \
             --title "agentic1c $GITHUB_REF_NAME" \
-            --notes "Изменения — в CHANGELOG.md. Расширение Agentic1C той же версии — в extension/Agentic1C."
+            --notes "Изменения — в CHANGELOG.md. Плагин: /plugin install alisher-nil/agentic1c."

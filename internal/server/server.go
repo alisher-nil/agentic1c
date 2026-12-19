@@ -10,8 +10,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/alisher-nil/agentic1c/internal/account"
 	"github.com/alisher-nil/agentic1c/internal/mask"
 	"github.com/alisher-nil/agentic1c/internal/params"
+	"github.com/alisher-nil/agentic1c/internal/publish"
 	"github.com/alisher-nil/agentic1c/internal/service"
 	"github.com/alisher-nil/agentic1c/internal/store"
 	"github.com/alisher-nil/agentic1c/internal/version"
@@ -24,6 +26,10 @@ type Options struct {
 	NoMask bool
 	// Timeout — ожидание ответа базы по умолчанию.
 	Timeout time.Duration
+	// Login спрашивает имя и пароль у пользователя и сохраняет подключение. По умолчанию — окно Windows.
+	Login func(ctx context.Context, st store.Store, base, url, user string) (service.Info, error)
+	// Publish публикует базу в Apache. По умолчанию — с запросом прав администратора через UAC.
+	Publish func(o publish.Options) (string, error)
 }
 
 const instructions = `Инструменты работают с базой 1С через расширение Agentic1C.
@@ -32,12 +38,20 @@ const instructions = `Инструменты работают с базой 1С 
 - eval_commit — то же, но изменения остаются в базе. Только по просьбе пользователя.
 - Откат не отменяет файлы, обращения к другим системам и фоновые задания.
 - Личные данные скрыты метками «Вид#…»: одинаковые значения — одинаковые метки.
-- Нет ответа вовремя — не повторять: запрос или код может продолжать работать на сервере.`
+- Нет ответа вовремя — не повторять: запрос или код может продолжать работать на сервере.
+- Нет подключения — login: пользователь вводит пароль в окне Windows, агент его не видит. Пароль у пользователя не спрашивать.
+- Сервис не найден (404) — база не опубликована или расширение не загружено: publish публикует базу (пользователь подтверждает права администратора).`
 
 // New создаёт сервер с инструментами.
 func New(opts Options) *mcp.Server {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 120 * time.Second
+	}
+	if opts.Login == nil {
+		opts.Login = account.PromptAndSave
+	}
+	if opts.Publish == nil {
+		opts.Publish = publish.RunElevated
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "agentic1c", Title: "Agentic 1C", Version: version.Version},
 		&mcp.ServerOptions{Instructions: instructions})
@@ -80,6 +94,20 @@ func New(opts Options) *mcp.Server {
 		Description: "Выполняет операторы или выражение, изменения данных остаются в базе. Только по просьбе пользователя.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(true)},
 	}, h.evalCommit)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:  "login",
+		Title: "Вход в базу 1С",
+		Description: "Открывает пользователю окно Windows для ввода имени и пароля 1С и сохраняет подключение. " +
+			"Пароль не проходит через агента. Нужен один раз на базу и при смене пароля.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false), IdempotentHint: true, OpenWorldHint: ptr(false)},
+	}, h.login)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:  "publish",
+		Title: "Публикация базы 1С в Apache",
+		Description: "Публикует HTTP-сервисы расширений базы в Apache 2.4 (доступ только с этого компьютера) или снимает публикацию. " +
+			"Меняет настройки Apache и перезапускает службу; права администратора пользователь подтверждает в окне UAC.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
+	}, h.publish)
 	return s
 }
 
@@ -199,6 +227,57 @@ func (h *handlers) bases(ctx context.Context, _ *mcp.CallToolRequest, _ BasesInp
 		out.Bases = append(out.Bases, info)
 	}
 	return nil, out, nil
+}
+
+// --- login, publish ---
+
+type LoginInput struct {
+	Base string `json:"base" jsonschema:"Имя подключения: латиница, цифры, _ и -. Обычно совпадает с именем базы в публикации."`
+	URL  string `json:"url,omitempty" jsonschema:"Адрес сервиса, по умолчанию http://localhost/<base>/hs/agentic1c."`
+	User string `json:"user,omitempty" jsonschema:"Имя пользователя 1С, которое подставить в окно."`
+}
+
+type LoginOutput struct {
+	Base       string `json:"base"`
+	User       string `json:"user" jsonschema:"Пользователь, под которым сервис принял вход."`
+	Extension  string `json:"extension" jsonschema:"Версия расширения Agentic1C в базе."`
+	API        int    `json:"api"`
+	Compatible bool   `json:"compatible"`
+	SafeMode   bool   `json:"safeMode"`
+}
+
+func (h *handlers) login(ctx context.Context, _ *mcp.CallToolRequest, in LoginInput) (*mcp.CallToolResult, LoginOutput, error) {
+	var out LoginOutput
+	if in.URL != "" {
+		if err := service.AssertLocal(in.URL); err != nil {
+			return nil, out, err
+		}
+	}
+	info, err := h.opts.Login(ctx, h.opts.Store, in.Base, in.URL, in.User)
+	if err != nil {
+		return nil, out, err
+	}
+	return nil, LoginOutput{Base: in.Base, User: info.User, Extension: info.Version, API: info.API,
+		Compatible: info.API == version.API, SafeMode: info.SafeMode}, nil
+}
+
+type PublishInput struct {
+	Base       string `json:"base" jsonschema:"Имя базы на сервере 1С; оно же станет адресом /<base>."`
+	ApacheRoot string `json:"apacheRoot,omitempty" jsonschema:"Каталог Apache 2.4. По умолчанию — по службе Apache2.4."`
+	Server     string `json:"server,omitempty" jsonschema:"Сервер 1С, по умолчанию localhost."`
+	Remove     bool   `json:"remove,omitempty" jsonschema:"Снять публикацию."`
+}
+
+type PublishOutput struct {
+	Message string `json:"message"`
+}
+
+func (h *handlers) publish(_ context.Context, _ *mcp.CallToolRequest, in PublishInput) (*mcp.CallToolResult, PublishOutput, error) {
+	if err := store.ValidateBase(in.Base); err != nil {
+		return nil, PublishOutput{}, err
+	}
+	msg, err := h.opts.Publish(publish.Options{Base: in.Base, ApacheRoot: in.ApacheRoot, Server: in.Server, Remove: in.Remove})
+	return nil, PublishOutput{Message: msg}, err
 }
 
 // --- query ---

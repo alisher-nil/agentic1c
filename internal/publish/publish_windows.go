@@ -3,6 +3,7 @@
 package publish
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -30,6 +32,13 @@ func Run(o Options) (string, error) {
 		return "", fmt.Errorf("нужны права администратора: команда перезапускает службу Apache")
 	}
 
+	if o.ApacheRoot == "" {
+		found, err := FindApacheRoot(o.ServiceName)
+		if err != nil {
+			return "", err
+		}
+		o.ApacheRoot = found
+	}
 	root, err := filepath.Abs(o.ApacheRoot)
 	if err != nil {
 		return "", err
@@ -80,8 +89,12 @@ func Run(o Options) (string, error) {
 
 	restore := func() { os.WriteFile(mainConf, originalBytes, 0o644) }
 	if text != original {
-		if err := os.WriteFile(mainConf+".before-1c-"+o.Base, originalBytes, 0o644); err != nil {
-			return "", err
+		// Копия делается один раз: она хранит httpd.conf, каким он был до первой публикации этой базы.
+		backup := mainConf + ".before-1c-" + o.Base
+		if _, err := os.Stat(backup); os.IsNotExist(err) {
+			if err := os.WriteFile(backup, originalBytes, 0o644); err != nil {
+				return "", err
+			}
 		}
 		if err := os.WriteFile(mainConf, []byte(text), 0o644); err != nil {
 			return "", err
@@ -107,6 +120,129 @@ func Run(o Options) (string, error) {
 		return "Публикация " + o.Base + " снята.", nil
 	}
 	return probe(o.Base), nil
+}
+
+// FindApacheRoot находит каталог Apache по пути к программе его службы.
+func FindApacheRoot(serviceName string) (string, error) {
+	if serviceName == "" {
+		serviceName = "Apache2.4"
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return "", fmt.Errorf("службы Windows: %w", err)
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if err != nil {
+		return "", fmt.Errorf("служба %s не найдена: укажите каталог Apache явно: %w", serviceName, err)
+	}
+	defer s.Close()
+	cfg, err := s.Config()
+	if err != nil {
+		return "", err
+	}
+	m2 := regexp.MustCompile(`(?i)^"?(.+?)\\bin\\httpd\.exe`).FindStringSubmatch(cfg.BinaryPathName)
+	if m2 == nil {
+		return "", fmt.Errorf("служба %s запускает не httpd.exe (%s): укажите каталог Apache явно", serviceName, cfg.BinaryPathName)
+	}
+	return m2[1], nil
+}
+
+// RunElevated выполняет Run с правами администратора. Если их нет — запускает себя же через UAC
+// (окно подтверждения видит пользователь) и возвращает результат той копии.
+func RunElevated(o Options) (string, error) {
+	if o.NoRestart || windows.GetCurrentProcessToken().IsElevated() {
+		return Run(o)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	result, err := os.CreateTemp("", "agentic1c-publish-*.txt")
+	if err != nil {
+		return "", err
+	}
+	result.Close()
+	defer os.Remove(result.Name())
+
+	args := []string{"publish", o.Base, "--result-file", result.Name()}
+	if o.ApacheRoot != "" {
+		args = append(args, "--apache-root", o.ApacheRoot)
+	}
+	if o.Server != "" {
+		args = append(args, "--server", o.Server)
+	}
+	if o.PlatformBin != "" {
+		args = append(args, "--platform-bin", o.PlatformBin)
+	}
+	if o.ServiceName != "" {
+		args = append(args, "--service", o.ServiceName)
+	}
+	if o.Remove {
+		args = append(args, "--remove")
+	}
+	code, err := runAsAdmin(self, args)
+	if err != nil {
+		return "", err
+	}
+	data, _ := os.ReadFile(result.Name())
+	text := strings.TrimSpace(string(data))
+	if code != 0 {
+		if text == "" {
+			text = fmt.Sprintf("код %d", code)
+		}
+		return "", fmt.Errorf("%s", text)
+	}
+	return text, nil
+}
+
+type shellExecuteInfo struct {
+	cbSize       uint32
+	fMask        uint32
+	hwnd         uintptr
+	lpVerb       *uint16
+	lpFile       *uint16
+	lpParameters *uint16
+	lpDirectory  *uint16
+	nShow        int32
+	hInstApp     uintptr
+	lpIDList     uintptr
+	lpClass      *uint16
+	hkeyClass    uintptr
+	dwHotKey     uint32
+	hIcon        uintptr
+	hProcess     windows.Handle
+}
+
+var procShellExecuteEx = windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW")
+
+func runAsAdmin(file string, args []string) (uint32, error) {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		quoted[i] = windows.EscapeArg(a)
+	}
+	verb, _ := windows.UTF16PtrFromString("runas")
+	filePtr, _ := windows.UTF16PtrFromString(file)
+	params, _ := windows.UTF16PtrFromString(strings.Join(quoted, " "))
+	const seeMaskNoCloseProcess, seeMaskNoAsync = 0x40, 0x100
+	info := shellExecuteInfo{fMask: seeMaskNoCloseProcess | seeMaskNoAsync, lpVerb: verb, lpFile: filePtr,
+		lpParameters: params, nShow: windows.SW_HIDE}
+	info.cbSize = uint32(unsafe.Sizeof(info))
+	if r, _, err := procShellExecuteEx.Call(uintptr(unsafe.Pointer(&info))); r == 0 {
+		if errors.Is(err, windows.ERROR_CANCELLED) {
+			return 0, errors.New("пользователь не подтвердил запуск от администратора")
+		}
+		return 0, fmt.Errorf("запуск от администратора: %w", err)
+	}
+	defer windows.CloseHandle(info.hProcess)
+	if _, err := windows.WaitForSingleObject(info.hProcess, windows.INFINITE); err != nil {
+		return 0, err
+	}
+	var code uint32
+	if err := windows.GetExitCodeProcess(info.hProcess, &code); err != nil {
+		return 0, err
+	}
+	return code, nil
 }
 
 func probe(base string) string {
