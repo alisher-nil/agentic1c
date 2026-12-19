@@ -13,9 +13,9 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
@@ -43,7 +43,7 @@ jobs:
           GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$flags" -o dist/agentic1c-linux-amd64 ./cmd/agentic1c
           cd dist && sha256sum agentic1c.exe agentic1c-linux-amd64 > SHA256SUMS
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: agentic1c
           path: dist/
