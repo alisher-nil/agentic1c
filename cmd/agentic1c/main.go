@@ -182,17 +182,43 @@ func login(args []string) error {
 	return nil
 }
 
-// readPassword читает пароль без отображения; если stdin не терминал — строкой.
+// readPassword читает пароль, показывая звёздочку на каждый символ; если stdin не терминал — строкой.
 func readPassword(in *bufio.Reader) (string, error) {
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		b, err := term.ReadPassword(int(os.Stdin.Fd()))
-		return string(b), err
+	fd := int(os.Stdin.Fd())
+	if !term.IsTerminal(fd) {
+		line, err := in.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		return strings.TrimRight(line, "\r\n"), nil
 	}
-	line, err := in.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
+	state, err := term.MakeRaw(fd)
+	if err != nil {
 		return "", err
 	}
-	return strings.TrimRight(line, "\r\n"), nil
+	defer term.Restore(fd, state)
+
+	var password []rune
+	for {
+		r, _, err := in.ReadRune()
+		if err != nil {
+			return "", err
+		}
+		switch {
+		case r == '\r' || r == '\n':
+			return string(password), nil
+		case r == 3: // Ctrl+C
+			return "", errors.New("ввод прерван")
+		case r == 8 || r == 127: // Backspace
+			if len(password) > 0 {
+				password = password[:len(password)-1]
+				fmt.Fprint(os.Stderr, "\b \b")
+			}
+		case r >= ' ':
+			password = append(password, r)
+			fmt.Fprint(os.Stderr, "*")
+		}
+	}
 }
 
 func check(args []string) error {
