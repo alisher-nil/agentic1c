@@ -5,6 +5,7 @@
   "author": { "name": "alisher-nil", "url": "https://github.com/alisher-nil" },
   "homepage": "https://github.com/alisher-nil/agentic1c",
   "repository": "https://github.com/alisher-nil/agentic1c",
+  "network": { "hosts": ["github.com", "release-assets.githubusercontent.com", "localhost", "127.0.0.1", "[::1]"] },
   "keywords": ["1c", "1с", "mcp", "edt"],
   "mcpServers": {
     "onec": {
