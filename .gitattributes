@@ -1,5 +1,3 @@
 * text=auto
 *.go text eol=lf
-*.bsl text eol=lf
-*.mdo text eol=lf
 *.yml text eol=lf
