@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -45,5 +47,21 @@ func TestExplain(t *testing.T) {
 	}
 	if got := explain(errors.New("другое")); got != "другое" {
 		t.Errorf("прочее: %s", got)
+	}
+}
+
+func TestNewLogger(t *testing.T) {
+	ctx := context.Background()
+	for level, want := range map[string]slog.Level{"": slog.LevelInfo, "debug": slog.LevelDebug, "WARN": slog.LevelWarn, "error": slog.LevelError} {
+		l, err := newLogger(level)
+		if err != nil || !l.Enabled(ctx, want) || l.Enabled(ctx, want-1) {
+			t.Errorf("%q: %v", level, err)
+		}
+	}
+	if l, err := newLogger("off"); err != nil || l.Enabled(ctx, slog.LevelError) {
+		t.Errorf("off: %v", err)
+	}
+	if l, err := newLogger("громко"); err == nil || !strings.Contains(err.Error(), "AGENTIC1C_LOG") || l == nil || !l.Enabled(ctx, slog.LevelInfo) {
+		t.Errorf("неверный уровень: %v", err)
 	}
 }

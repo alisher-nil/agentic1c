@@ -1,9 +1,11 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -493,4 +495,44 @@ func TestHints(t *testing.T) {
 		}
 	}()
 	New(Options{})
+}
+
+// Журнал: какой инструмент, какая база, сколько шло, чем кончилось — и ничего из запроса и данных.
+func TestLog(t *testing.T) {
+	f := &fake1C{status: 200, reply: `{"columns":["Наименование"],"rows":[["ТОО Ромашка"]]}`}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	st := storetest.New()
+	st.Save(store.Connection{Base: "mock", URL: srv.URL + "/base/hs/agentic1c", User: "Проверка", Password: "учебный", MaskKey: []byte("ключ")})
+
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	e := connect(t, Options{App: app.New(app.Options{Store: st}), Log: log})
+	e.fake = f
+
+	q := map[string]any{"base": "mock", "query": "ВЫБРАТЬ \"СЕКРЕТНАЯ_СТРОКА\"", "parameters": map[string]any{"П": "СЕКРЕТНЫЙ_ПАРАМЕТР"}}
+	var out QueryOutput
+	e.mustCall("query", q, &out)
+	f.set(`{"error":"нет прав"}`, 403, 0)
+	e.mustFail("query", q, "403")
+	e.mustFail("login", map[string]any{"base": "mock"}, "недоступен")
+
+	got := buf.String()
+	for _, want := range []string{
+		`level=INFO msg=вызов tool=query`, `base=mock`, `duration=`,
+		`level=WARN msg="вызов с ошибкой" tool=query`, `403`,
+		`tool=login`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("нет %q в журнале:\n%s", want, got)
+		}
+	}
+	for _, secret := range []string{"СЕКРЕТНАЯ_СТРОКА", "СЕКРЕТНЫЙ_ПАРАМЕТР", "Ромашка", "учебный"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("в журнале %q:\n%s", secret, got)
+		}
+	}
+	if n := strings.Count(got, "\n"); n != 3 {
+		t.Errorf("строк в журнале %d, ждём 3 (по одной на вызов):\n%s", n, got)
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -24,6 +25,8 @@ type Options struct {
 	App *app.App
 	// Prompter спрашивает имя и пароль у пользователя для инструмента login (окно ОС). nil — вход недоступен.
 	Prompter app.Prompter
+	// Log — журнал вызовов инструментов. nil — без журнала.
+	Log *slog.Logger
 }
 
 const instructions = `Инструменты работают с базой 1С через расширение Agentic1C.
@@ -43,6 +46,9 @@ func New(opts Options) *mcp.Server {
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "agentic1c", Title: "Agentic 1C", Version: version.Version},
 		&mcp.ServerOptions{Instructions: instructions})
+	if opts.Log != nil {
+		s.AddReceivingMiddleware(logCalls(opts.Log))
+	}
 	h := &handlers{opts: opts}
 
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)}
