@@ -75,7 +75,7 @@ func newEnv(t *testing.T, noMask bool) *env {
 
 	ctx := context.Background()
 	ct, sTransport := mcp.NewInMemoryTransports()
-	ss, err := New(Options{Store: st, NoMask: noMask}).Connect(ctx, sTransport, nil)
+	ss, err := New(Options{App: app.New(app.Options{Store: st, NoMask: noMask})}).Connect(ctx, sTransport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +391,7 @@ func TestLoginAndPublish(t *testing.T) {
 	}})
 	ctx := context.Background()
 	ct, sTransport := mcp.NewInMemoryTransports()
-	ss, _ := New(Options{Store: st, App: a, Prompter: fixedUser{}}).Connect(ctx, sTransport, nil)
+	ss, _ := New(Options{App: a, Prompter: fixedUser{}}).Connect(ctx, sTransport, nil)
 	cs, _ := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
 	defer func() { cs.Close(); ss.Close() }()
 	e := &env{t: t, fake: f, store: st, cs: cs}
@@ -470,4 +470,42 @@ func TestBases(t *testing.T) {
 	if out.Bases[0].Compatible || !strings.Contains(out.Bases[0].Error, "протокол") {
 		t.Fatalf("%+v", out)
 	}
+}
+
+// connect поднимает сервер с заданными настройками и клиента к нему.
+func connect(t *testing.T, opts Options) *env {
+	t.Helper()
+	ctx := context.Background()
+	ct, sTransport := mcp.NewInMemoryTransports()
+	ss, err := New(opts).Connect(ctx, sTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close(); ss.Close() })
+	return &env{t: t, cs: cs}
+}
+
+func TestHints(t *testing.T) {
+	// Подключений нет, окна входа нет: агенту говорят, как войти, а пароль он не спрашивает.
+	e := connect(t, Options{App: app.New(app.Options{Store: storetest.New()})})
+	e.mustFail("query", map[string]any{"query": "ВЫБРАТЬ 1"}, "нет ни одного подключения: вход — инструмент login.*agentic1c login <база>")
+	e.mustFail("login", map[string]any{"base": "b"}, "вход из агента недоступен.*agentic1c login")
+	e.mustFail("publish", map[string]any{"base": "b"}, "публикация недоступна")
+
+	var out BasesOutput
+	e.mustCall("bases", nil, &out)
+	if out.Program == "" || out.Bases == nil || len(out.Bases) != 0 {
+		t.Fatalf("%+v", out)
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("сервер без App создан")
+		}
+	}()
+	New(Options{})
 }
