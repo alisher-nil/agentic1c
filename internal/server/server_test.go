@@ -14,8 +14,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/alisher-nil/agentic1c/internal/account"
-	"github.com/alisher-nil/agentic1c/internal/publish"
+	"github.com/alisher-nil/agentic1c/internal/app"
 	"github.com/alisher-nil/agentic1c/internal/service"
 	"github.com/alisher-nil/agentic1c/internal/store"
 	"github.com/alisher-nil/agentic1c/internal/store/storetest"
@@ -364,30 +363,35 @@ func TestFailures(t *testing.T) {
 	e.mustFail("query", q, "несколько, укажите base: mock, remote")
 }
 
+// fixedUser — «пользователь» в окне входа: всегда вводит Claude / учебный.
+// Если сервис отказал, второй раз не вводит, чтобы вход не зациклился.
+type fixedUser struct{}
+
+func (fixedUser) Prompt(_ context.Context, r app.PromptRequest) (app.Credentials, error) {
+	if r.Retry {
+		return app.Credentials{}, service.ErrUnauthorized
+	}
+	return app.Credentials{User: "Claude", Password: "учебный"}, nil
+}
+
 func TestLoginAndPublish(t *testing.T) {
 	f := &fake1C{status: 200, reply: `{"service":"agentic1c","version":"0.1.0","api":1,"user":"Claude"}`}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	st := storetest.New()
-
-	var gotPublish publish.Options
-	opts := Options{
-		Store: st,
-		// Вместо окна Windows — «пользователь» вводит учётные данные сам.
-		Login: func(ctx context.Context, s account.Store, base, url, user string) (service.Info, error) {
-			if url == "" {
-				url = srv.URL + "/" + base + "/hs/agentic1c"
-			}
-			return account.Save(ctx, s, base, url, "Claude", "учебный")
-		},
-		Publish: func(o publish.Options) (string, error) {
-			gotPublish = o
-			return "Публикация mock работает.", nil
-		},
+	// Адрес агент не задаёт, поэтому подключения заранее смотрят на фейк: их адрес и возьмёт вход.
+	for _, base := range []string{"mock", "other"} {
+		st.Save(store.Connection{Base: base, URL: srv.URL + "/" + base + "/hs/agentic1c", User: "Прежний", Password: "старый"})
 	}
+
+	var gotPublish app.PublishRequest
+	a := app.New(app.Options{Store: st, Publish: func(r app.PublishRequest) (string, error) {
+		gotPublish = r
+		return "Публикация mock работает.", nil
+	}})
 	ctx := context.Background()
 	ct, sTransport := mcp.NewInMemoryTransports()
-	ss, _ := New(opts).Connect(ctx, sTransport, nil)
+	ss, _ := New(Options{Store: st, App: a, Prompter: fixedUser{}}).Connect(ctx, sTransport, nil)
 	cs, _ := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, ct, nil)
 	defer func() { cs.Close(); ss.Close() }()
 	e := &env{t: t, fake: f, store: st, cs: cs}
@@ -411,8 +415,8 @@ func TestLoginAndPublish(t *testing.T) {
 
 	f.set("x", 401, 0)
 	e.mustFail("login", map[string]any{"base": "other"}, "401")
-	if _, err := st.Load("other"); err == nil {
-		t.Fatal("сохранено подключение с неверным паролем")
+	if conn, _ := st.Load("other"); conn.Password != "старый" {
+		t.Fatal("сохранён неверный пароль")
 	}
 
 	var pub PublishOutput
@@ -422,10 +426,8 @@ func TestLoginAndPublish(t *testing.T) {
 	}
 	e.mustFail("publish", map[string]any{"base": "../x"}, "недопустимое имя")
 	// Каталог Apache из вызова не принимается: из него запускается httpd.exe от администратора.
+	// В app.PublishRequest такого поля нет, а схема инструмента отвергает лишнее свойство.
 	e.mustFail("publish", map[string]any{"base": "mock", "apacheRoot": `C:\tmp\a`}, "apacheRoot")
-	if gotPublish.ApacheRoot != "" {
-		t.Fatalf("каталог Apache передан: %q", gotPublish.ApacheRoot)
-	}
 }
 
 func TestOutputLimit(t *testing.T) {

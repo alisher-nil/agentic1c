@@ -11,10 +11,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/alisher-nil/agentic1c/internal/account"
+	"github.com/alisher-nil/agentic1c/internal/app"
 	"github.com/alisher-nil/agentic1c/internal/mask"
 	"github.com/alisher-nil/agentic1c/internal/params"
-	"github.com/alisher-nil/agentic1c/internal/publish"
 	"github.com/alisher-nil/agentic1c/internal/service"
 	"github.com/alisher-nil/agentic1c/internal/store"
 	"github.com/alisher-nil/agentic1c/internal/version"
@@ -22,16 +21,20 @@ import (
 
 // Options — настройки сервера.
 type Options struct {
-	Store account.Store
+	// Store, NoMask и Timeout нужны инструментам, которые ещё не переведены на App (этап C4).
+	Store app.Store
 	// NoMask показывает данные без меток. Включает только пользователь, в настройках запуска.
 	NoMask bool
 	// Timeout — ожидание ответа базы по умолчанию.
 	Timeout time.Duration
-	// Login спрашивает имя и пароль у пользователя и сохраняет подключение. По умолчанию — окно Windows.
-	Login func(ctx context.Context, st account.Store, base, url, user string) (service.Info, error)
-	// Publish публикует базу в Apache. По умолчанию — с запросом прав администратора через UAC.
-	Publish func(o publish.Options) (string, error)
+	// App выполняет вход и публикацию. nil — приложение над Store без публикации.
+	App *app.App
+	// Prompter спрашивает имя и пароль у пользователя для инструмента login (окно ОС). nil — вход недоступен.
+	Prompter app.Prompter
 }
+
+// errNoPrompter — программа не передала окно ввода пароля.
+var errNoPrompter = errors.New("вход из агента недоступен: пользователь выполняет agentic1c login <база> в своём терминале")
 
 const instructions = `Инструменты работают с базой 1С через расширение Agentic1C.
 - query — запрос на языке запросов 1С. Ссылка в ответе — {type, value, text}; её можно передать параметром следующего запроса как есть. Дата в параметре — {"type":"Дата","value":"2025-01-31T00:00:00"}.
@@ -48,11 +51,8 @@ func New(opts Options) *mcp.Server {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 120 * time.Second
 	}
-	if opts.Login == nil {
-		opts.Login = account.PromptAndSave
-	}
-	if opts.Publish == nil {
-		opts.Publish = publish.RunElevated
+	if opts.App == nil {
+		opts.App = app.New(app.Options{Store: opts.Store, NoMask: opts.NoMask, Timeout: opts.Timeout})
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "agentic1c", Title: "Agentic 1C", Version: version.Version},
 		&mcp.ServerOptions{Instructions: instructions})
@@ -263,11 +263,13 @@ type LoginOutput struct {
 
 func (h *handlers) login(ctx context.Context, _ *mcp.CallToolRequest, in LoginInput) (*mcp.CallToolResult, LoginOutput, error) {
 	var out LoginOutput
-	// Адрес агент не задаёт: иначе он мог бы направить введённый пароль на свой локальный порт.
-	// Берётся прежний адрес подключения или адрес по умолчанию; другой задаёт пользователь командой agentic1c login --url.
-	info, err := h.opts.Login(ctx, h.opts.Store, in.Base, "", in.User)
+	if h.opts.Prompter == nil {
+		return nil, out, errNoPrompter
+	}
+	// Адреса во входе нет: его задаёт только пользователь (agentic1c login --url), см. app.LoginRequest.
+	info, err := h.opts.App.Login(ctx, app.LoginRequest{Base: in.Base, User: in.User}, h.opts.Prompter)
 	if err != nil {
-		return nil, out, err
+		return nil, out, errors.New(explain(err))
 	}
 	return nil, LoginOutput{Base: in.Base, User: info.User, Extension: info.Version, API: info.API,
 		Compatible: info.API == version.API, SafeMode: info.SafeMode}, nil
@@ -284,12 +286,9 @@ type PublishOutput struct {
 }
 
 func (h *handlers) publish(_ context.Context, _ *mcp.CallToolRequest, in PublishInput) (*mcp.CallToolResult, PublishOutput, error) {
-	if err := store.ValidateBase(in.Base); err != nil {
-		return nil, PublishOutput{}, err
-	}
-	// Каталог Apache агент не задаёт: из него от имени администратора запускается bin\httpd.exe.
-	// Он берётся по службе Apache; другой задаёт пользователь командой agentic1c publish --apache-root.
-	msg, err := h.opts.Publish(publish.Options{Base: in.Base, Server: in.Server, Remove: in.Remove})
+	// Каталога Apache в запросе нет: его задаёт только пользователь (agentic1c publish --apache-root),
+	// см. app.PublishRequest.
+	msg, err := h.opts.App.Publish(app.PublishRequest{Base: in.Base, Server: in.Server, Remove: in.Remove})
 	return nil, PublishOutput{Message: msg}, err
 }
 
