@@ -18,6 +18,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/alisher-nil/agentic1c/internal/service"
 )
 
 // Run создаёт или снимает публикацию, проверяет настройки Apache и перезапускает службу.
@@ -263,7 +265,7 @@ func runAsAdmin(file string, args []string) (uint32, error) {
 
 func probe(base string) string {
 	client := &http.Client{Timeout: 120 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	resp, err := client.Get("http://localhost/" + base + "/hs/agentic1c/version")
+	resp, err := client.Get(service.DefaultURL(base) + "/version")
 	if err != nil {
 		return fmt.Sprintf("Публикация %s создана, но сервис не ответил: %v", base, err)
 	}

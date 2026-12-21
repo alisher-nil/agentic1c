@@ -48,6 +48,11 @@ func New(baseURL, user, password string) (*Client, error) {
 	}, nil
 }
 
+// DefaultURL — адрес сервиса базы, опубликованной командой agentic1c publish.
+func DefaultURL(base string) string {
+	return "http://localhost/" + base + "/hs/agentic1c"
+}
+
 // ErrNotLocal — адрес сервиса не на этом компьютере.
 var ErrNotLocal = errors.New("адрес сервиса должен быть локальным: пароль передаётся по HTTP")
 
