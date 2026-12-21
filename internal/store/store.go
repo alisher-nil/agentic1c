@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -118,12 +118,21 @@ func (s *FileStore) Save(c Connection) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("каталог подключений: %w", err)
 	}
-	tmp := s.path(c.Base) + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	// Своё имя временного файла у каждой записи: login из терминала и из агента не мешают друг другу.
+	// CreateTemp создаёт файл с правами 0600.
+	tmp, err := os.CreateTemp(s.dir, c.Base+".*.tmp")
+	if err != nil {
 		return fmt.Errorf("запись подключения: %w", err)
 	}
-	if err := os.Rename(tmp, s.path(c.Base)); err != nil {
-		os.Remove(tmp)
+	_, err = tmp.Write(data)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), s.path(c.Base))
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
 		return fmt.Errorf("запись подключения: %w", err)
 	}
 	return nil
@@ -172,7 +181,7 @@ func (s *FileStore) List() ([]string, error) {
 			names = append(names, name)
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names, nil
 }
 
@@ -239,6 +248,6 @@ func (m *MemoryStore) List() ([]string, error) {
 	for name := range m.items {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names, nil
 }

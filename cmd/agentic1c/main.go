@@ -240,7 +240,7 @@ func check(args []string) error {
 	fmt.Printf("Адрес:        %s\nПользователь: %s\nРасширение:   %s %s (протокол %d)\nПрограмма:    %s (протокол %d)\nБезопасный режим расширения: %v\n",
 		conn.URL, info.User, info.Service, info.Version, info.API, version.Version, version.API, info.SafeMode)
 	if info.API != version.API {
-		return fmt.Errorf("протоколы не совпадают: обновите расширение или программу")
+		return errors.New("протоколы не совпадают: обновите расширение или программу")
 	}
 	return nil
 }
@@ -268,7 +268,13 @@ func publishCmd(args []string) int {
 		if err != nil {
 			msg = err.Error()
 		}
-		os.WriteFile(*resultFile, []byte(msg), 0o600)
+		if werr := os.WriteFile(*resultFile, []byte(msg), 0o600); werr != nil {
+			// Родитель не узнает итог: пусть хотя бы код выхода скажет, что что-то не так.
+			fmt.Fprintln(os.Stderr, "итог публикации не записан:", werr)
+			if err == nil {
+				return 1
+			}
+		}
 		return report(err)
 	}
 	msg, err := publish.RunElevated(o)

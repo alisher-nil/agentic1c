@@ -3,9 +3,12 @@ package store
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -76,5 +79,40 @@ func TestFileHasNoPlainPassword(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(dir, "b.json"))
 	if strings.Contains(string(data), "секретный-пароль") {
 		t.Fatal("пароль в файле открытым текстом")
+	}
+}
+
+// Одновременные записи одного подключения не портят файл и не оставляют временных файлов.
+// На Windows замена файла, который в этот момент заменяет другая запись, может получить отказ доступа:
+// такая запись возвращает ошибку, и это допустимо.
+func TestConcurrentSave(t *testing.T) {
+	dir := t.TempDir()
+	s := NewFileStore(dir, xorProtector{})
+	var wg sync.WaitGroup
+	errs := make(chan error, 20)
+	for i := range 20 {
+		wg.Go(func() {
+			errs <- s.Save(Connection{Base: "b", URL: "http://localhost/b", User: fmt.Sprint("u", i), Password: "p"})
+		})
+	}
+	wg.Wait()
+	close(errs)
+	saved := 0
+	for err := range errs {
+		if err == nil {
+			saved++
+		} else if runtime.GOOS != "windows" {
+			t.Error(err)
+		}
+	}
+	if saved == 0 {
+		t.Fatal("ни одна запись не удалась")
+	}
+	if _, err := s.Load("b"); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("в каталоге лишние файлы: %v", entries)
 	}
 }

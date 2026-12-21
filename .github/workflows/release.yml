@@ -6,12 +6,17 @@ on:
     tags: ["v*"]
   pull_request:
 
+# Запись нужна только шагу релиза: она выдаётся задаче build ниже.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
-    runs-on: windows-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
 
@@ -19,8 +24,43 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Формат
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go vet для Windows
+        if: runner.os == 'Linux'
+        run: GOOS=windows go vet ./...
+
+      - name: staticcheck
+        if: runner.os == 'Linux'
+        # Ставится для Linux и проверяет код обеих ОС: go run с GOOS=windows собрал бы exe.
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          sc="$(go env GOPATH)/bin/staticcheck"
+          "$sc" ./...
+          GOOS=windows "$sc" ./...
+
+      # -race нужен cgo: на Linux он есть из коробки.
       - name: Тесты
-        run: go test ./...
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then go test -race ./...; else go test ./...; fi
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
 
       - name: Версия
         id: version

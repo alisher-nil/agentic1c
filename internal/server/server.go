@@ -58,7 +58,7 @@ func New(opts Options) *mcp.Server {
 		&mcp.ServerOptions{Instructions: instructions})
 	h := &handlers{opts: opts}
 
-	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: ptr(false)}
+	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: new(false)}
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "bases",
 		Title:       "Базы 1С",
@@ -81,7 +81,7 @@ func New(opts Options) *mcp.Server {
 		Name:        "eval",
 		Title:       "Код в базе 1С (с откатом)",
 		Description: "Выполняет операторы (code) или вычисляет выражение (expression) на сервере базы. Изменения данных откатываются. Вернуть данные из кода: Контекст.Вставить(\"Имя\", Значение).",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false), OpenWorldHint: ptr(true)},
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), OpenWorldHint: new(true)},
 	}, h.eval)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "check_code",
@@ -93,26 +93,24 @@ func New(opts Options) *mcp.Server {
 		Name:        "eval_commit",
 		Title:       "Код в базе 1С (с записью)",
 		Description: "Выполняет операторы или выражение, изменения данных остаются в базе. Только по просьбе пользователя.",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(true)},
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(true)},
 	}, h.evalCommit)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:  "login",
 		Title: "Вход в базу 1С",
 		Description: "Открывает пользователю окно Windows для ввода имени и пароля 1С и сохраняет подключение. " +
 			"Пароль не проходит через агента. Нужен один раз на базу и при смене пароля.",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(false), IdempotentHint: true, OpenWorldHint: ptr(false)},
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true, OpenWorldHint: new(false)},
 	}, h.login)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:  "publish",
 		Title: "Публикация базы 1С в Apache",
 		Description: "Публикует HTTP-сервисы расширений базы в Apache 2.4 (доступ только с этого компьютера) или снимает публикацию. " +
 			"Меняет настройки Apache и перезапускает службу; права администратора пользователь подтверждает в окне UAC.",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(false)},
 	}, h.publish)
 	return s
 }
-
-func ptr[T any](v T) *T { return &v }
 
 type handlers struct {
 	opts Options
@@ -355,10 +353,17 @@ func (h *handlers) query(ctx context.Context, _ *mcp.CallToolRequest, in QueryIn
 		}
 	}
 	// Ответ целиком попадает в разговор: лишние строки отбрасываются с конца.
-	if jsonSize(out) > MaxOutput {
+	size, err := jsonSize(out)
+	if err != nil {
+		return nil, QueryOutput{}, err
+	}
+	if size > MaxOutput {
 		total := len(out.Rows)
-		for len(out.Rows) > 0 && jsonSize(out) > MaxOutput {
+		for len(out.Rows) > 0 && size > MaxOutput {
 			out.Rows = out.Rows[:len(out.Rows)*3/4]
+			if size, err = jsonSize(out); err != nil {
+				return nil, QueryOutput{}, err
+			}
 		}
 		if len(out.Rows) == 0 {
 			return nil, QueryOutput{}, fmt.Errorf("даже одна строка ответа больше %d КБ: выберите меньше колонок или обрежьте длинные строки в запросе (ПОДСТРОКА)", MaxOutput/1024)
@@ -372,12 +377,12 @@ func (h *handlers) query(ctx context.Context, _ *mcp.CallToolRequest, in QueryIn
 // MaxOutput — наибольший ответ инструмента в байтах JSON: он целиком попадает в контекст агента.
 const MaxOutput = 200 << 10
 
-func jsonSize(v any) int {
+func jsonSize(v any) (int, error) {
 	data, err := json.Marshal(v)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("ответ не записан в JSON: %w", err)
 	}
-	return len(data)
+	return len(data), nil
 }
 
 // --- check_query, check_code ---
@@ -507,10 +512,14 @@ func (h *handlers) run(ctx context.Context, in EvalInput, commit bool) (*mcp.Cal
 		out.Warnings = append(out.Warnings, "Код не завершил свою транзакцию, она отменена: часть изменений не сохранена.")
 	}
 	// Код уже выполнен (а с записью — сохранён), поэтому вместо ошибки — ответ без больших частей.
-	if jsonSize(out) > MaxOutput {
+	// Размер, который не удалось посчитать, считается слишком большим.
+	if size, err := jsonSize(out); err != nil || size > MaxOutput {
 		out.Result, out.Context = nil, nil
 		out.Warnings = append(out.Warnings, fmt.Sprintf("Результат и Контекст больше %d КБ и не показаны: верните меньше данных (итоги, ПЕРВЫЕ, отдельные поля).", MaxOutput/1024))
-		for jsonSize(out) > MaxOutput && len(out.Messages) > 0 {
+		for len(out.Messages) > 0 {
+			if size, err := jsonSize(out); err == nil && size <= MaxOutput {
+				break
+			}
 			out.Messages = out.Messages[:len(out.Messages)/2]
 		}
 	}
