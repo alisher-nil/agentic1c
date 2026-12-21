@@ -94,6 +94,20 @@ func TestTimeout(t *testing.T) {
 	}
 }
 
+func TestCanceled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(500 * time.Millisecond)
+	}))
+	defer srv.Close()
+	c, _ := New(srv.URL, "u", "p")
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	err := c.Call(ctx, "version", nil, nil)
+	if !errors.Is(err, ErrCanceled) || !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "нет связи") {
+		t.Fatalf("ожидалась отмена: %v", err)
+	}
+}
+
 func TestTooLarge(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		chunk := []byte(strings.Repeat("x", 1<<20))

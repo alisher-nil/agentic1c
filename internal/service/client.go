@@ -80,6 +80,9 @@ func (e *HTTPError) Error() string {
 // ErrTimeout — ответа нет за отведённое время. Работа на сервере при этом может продолжаться.
 var ErrTimeout = errors.New("ответа нет вовремя")
 
+// ErrCanceled — вызов отменён клиентом (например, агент прервал инструмент). Работа на сервере может продолжаться.
+var ErrCanceled = fmt.Errorf("вызов отменён: %w", context.Canceled)
+
 const maxDetail = 2000
 
 // MaxResponse — наибольший ответ сервиса, который программа читает.
@@ -113,6 +116,9 @@ func (c *Client) Call(ctx context.Context, path string, body, out any) error {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return ErrTimeout
 		}
+		if errors.Is(err, context.Canceled) {
+			return ErrCanceled
+		}
 		return fmt.Errorf("нет связи с сервисом: %w", err)
 	}
 	defer resp.Body.Close()
@@ -120,6 +126,9 @@ func (c *Client) Call(ctx context.Context, path string, body, out any) error {
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return ErrTimeout
+		}
+		if errors.Is(err, context.Canceled) {
+			return ErrCanceled
 		}
 		return fmt.Errorf("ответ сервиса не прочитан: %w", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"regexp"
 	"strings"
 	"unicode"
@@ -121,9 +122,7 @@ func (m *Masker) Value(v any, name string) any {
 		out := make(map[string]any, len(x))
 		if t, ok := x["type"].(string); ok && strings.Contains(strings.ToLower(t), "ref.") {
 			if text, ok := x["text"]; ok && text != nil {
-				for k, val := range x {
-					out[k] = val
-				}
+				maps.Copy(out, x)
 				out["text"] = m.Value(text, name+" "+t)
 				return out
 			}

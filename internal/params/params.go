@@ -3,6 +3,7 @@ package params
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -40,7 +41,7 @@ func value(v any) (any, error) {
 		t, ok := x["type"].(string)
 		val, has := x["value"]
 		if !ok || t == "" || !has || val == nil {
-			return nil, fmt.Errorf("структура должна содержать type и value")
+			return nil, errors.New("структура должна содержать type и value")
 		}
 		return map[string]any{"type": t, "value": val}, nil
 	}

@@ -362,7 +362,10 @@ func TestLoginAndPublish(t *testing.T) {
 			}
 			return account.Save(ctx, s, base, url, "Claude", "учебный")
 		},
-		Publish: func(o publish.Options) (string, error) { gotPublish = o; return "Публикация mock работает.", nil },
+		Publish: func(o publish.Options) (string, error) {
+			gotPublish = o
+			return "Публикация mock работает.", nil
+		},
 	}
 	ctx := context.Background()
 	ct, sTransport := mcp.NewInMemoryTransports()
@@ -417,8 +420,9 @@ func TestOutputLimit(t *testing.T) {
 	e.fake.set(`{"columns":["А"],"rows":[`+strings.Join(rows, ",")+`],"truncated":false,"limited":true}`, 200, 0)
 	var out QueryOutput
 	e.mustCall("query", map[string]any{"query": "ВЫБРАТЬ 1", "limit": 1000}, &out)
-	if len(out.Rows) == 0 || len(out.Rows) >= 1000 || !out.Truncated || !strings.Contains(out.Note, "КБ") || jsonSize(out) > MaxOutput {
-		t.Fatalf("строк %d, усечено %v, %q, размер %d", len(out.Rows), out.Truncated, out.Note, jsonSize(out))
+	size, err := jsonSize(out)
+	if err != nil || len(out.Rows) == 0 || len(out.Rows) >= 1000 || !out.Truncated || !strings.Contains(out.Note, "КБ") || size > MaxOutput {
+		t.Fatalf("строк %d, усечено %v, %q, размер %d (%v)", len(out.Rows), out.Truncated, out.Note, size, err)
 	}
 
 	huge := `"` + strings.Repeat("я", MaxOutput) + `"`

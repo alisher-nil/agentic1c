@@ -5,6 +5,7 @@ package publish
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,7 +30,7 @@ func Run(o Options) (string, error) {
 		o.ServiceName = "Apache2.4"
 	}
 	if !o.NoRestart && !windows.GetCurrentProcessToken().IsElevated() {
-		return "", fmt.Errorf("нужны права администратора: команда перезапускает службу Apache")
+		return "", errors.New("нужны права администратора: команда перезапускает службу Apache")
 	}
 
 	if o.ApacheRoot == "" {
@@ -102,7 +103,7 @@ func Run(o Options) (string, error) {
 	if text != original {
 		// Копия делается один раз: она хранит httpd.conf, каким он был до первой публикации этой базы.
 		backup := mainConf + ".before-1c-" + o.Base
-		if _, err := os.Stat(backup); os.IsNotExist(err) {
+		if _, err := os.Stat(backup); errors.Is(err, fs.ErrNotExist) {
 			if err := os.WriteFile(backup, originalBytes, 0o644); err != nil {
 				return "", err
 			}
@@ -115,7 +116,7 @@ func Run(o Options) (string, error) {
 
 	if out, err := exec.Command(httpd, "-t").CombinedOutput(); err != nil {
 		restore()
-		return "", fmt.Errorf("Apache не принял настройки, httpd.conf возвращён в прежнее состояние:\n%s", out)
+		return "", fmt.Errorf("настройки не приняты Apache, httpd.conf возвращён в прежнее состояние:\n%s", out)
 	}
 	if o.NoRestart {
 		return "Настройки записаны и проверены, Apache не перезапущен.", nil
@@ -123,7 +124,7 @@ func Run(o Options) (string, error) {
 	if err := restartService(o.ServiceName); err != nil {
 		restore()
 		_ = startService(o.ServiceName)
-		return "", fmt.Errorf("Apache не запустился с новыми настройками, httpd.conf возвращён в прежнее состояние: %w", err)
+		return "", fmt.Errorf("служба Apache не запустилась с новыми настройками, httpd.conf возвращён в прежнее состояние: %w", err)
 	}
 
 	if o.Remove {
@@ -133,6 +134,9 @@ func Run(o Options) (string, error) {
 	}
 	return probe(o.Base), nil
 }
+
+// httpdPath выделяет каталог Apache из пути к программе службы.
+var httpdPath = regexp.MustCompile(`(?i)^"?(.+?)\\bin\\httpd\.exe`)
 
 // FindApacheRoot находит каталог Apache по пути к программе его службы.
 func FindApacheRoot(serviceName string) (string, error) {
@@ -153,7 +157,7 @@ func FindApacheRoot(serviceName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	m2 := regexp.MustCompile(`(?i)^"?(.+?)\\bin\\httpd\.exe`).FindStringSubmatch(cfg.BinaryPathName)
+	m2 := httpdPath.FindStringSubmatch(cfg.BinaryPathName)
 	if m2 == nil {
 		return "", fmt.Errorf("служба %s запускает не httpd.exe (%s): укажите каталог Apache явно", serviceName, cfg.BinaryPathName)
 	}
@@ -203,7 +207,7 @@ func RunElevated(o Options) (string, error) {
 		if text == "" {
 			text = fmt.Sprintf("код %d", code)
 		}
-		return "", fmt.Errorf("%s", text)
+		return "", errors.New(text)
 	}
 	return text, nil
 }
@@ -324,5 +328,5 @@ func waitState(s *mgr.Service, want svc.State) error {
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
-	return fmt.Errorf("служба не перешла в нужное состояние за 60 с")
+	return errors.New("служба не перешла в нужное состояние за 60 с")
 }

@@ -2,6 +2,7 @@
 package publish
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func FindPlatformBin() (string, error) {
 		}
 	}
 	if best == "" {
-		return "", fmt.Errorf("не найден wsap24.dll: установите модули расширения веб-сервера 1С")
+		return "", errors.New("не найден wsap24.dll: установите модули расширения веб-сервера 1С")
 	}
 	return best, nil
 }
@@ -121,5 +122,11 @@ Alias "/%[1]s" "%[3]s/"
     SetHandler 1c-application
     ManagedApplicationDescriptor "%[3]s/default.vrd"
 </Directory>
-`, base, filepath.ToSlash(module), filepath.ToSlash(pubDir))
+`, base, apachePath(module), apachePath(pubDir))
+}
+
+// apachePath записывает путь Windows с прямыми косыми, как принято в httpd.conf.
+// Не filepath.ToSlash: тот меняет только разделитель текущей ОС, и на других ОС тесты видели бы обратные косые.
+func apachePath(p string) string {
+	return strings.ReplaceAll(p, `\`, "/")
 }

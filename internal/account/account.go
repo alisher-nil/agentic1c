@@ -19,10 +19,16 @@ func DefaultURL(base string) string {
 }
 
 // Save проверяет имя и пароль вызовом /version и сохраняет подключение.
+// Пустой url — адрес прежнего подключения, а если его нет — DefaultURL.
 // Ключ меток сохраняется при смене пароля, чтобы метки остались прежними.
 func Save(ctx context.Context, st store.Store, base, url, user, password string) (service.Info, error) {
 	if err := store.ValidateBase(base); err != nil {
 		return service.Info{}, err
+	}
+	old, err := st.Load(base)
+	hasOld := err == nil
+	if url == "" && hasOld {
+		url = old.URL
 	}
 	if url == "" {
 		url = DefaultURL(base)
@@ -35,14 +41,14 @@ func Save(ctx context.Context, st store.Store, base, url, user, password string)
 	defer cancel()
 	info, err := client.Version(ctx)
 	if errors.Is(err, service.ErrTimeout) {
-		return info, fmt.Errorf("подключение не сохранено: сервис не ответил за 60 с")
+		return info, errors.New("подключение не сохранено: сервис не ответил за 60 с")
 	}
 	if err != nil {
 		return info, fmt.Errorf("подключение не сохранено: %w", err)
 	}
 
 	var key []byte
-	if old, err := st.Load(base); err == nil && len(old.MaskKey) > 0 {
+	if hasOld && len(old.MaskKey) > 0 {
 		key = old.MaskKey
 	} else {
 		key = make([]byte, 32)
@@ -62,13 +68,9 @@ func PromptAndSave(ctx context.Context, st store.Store, base, url, user string) 
 	if err := store.ValidateBase(base); err != nil {
 		return service.Info{}, err
 	}
-	if old, err := st.Load(base); err == nil {
-		if user == "" {
-			user = old.User
-		}
-		if url == "" {
-			url = old.URL
-		}
+	// Прежний адрес подставит Save.
+	if old, err := st.Load(base); err == nil && user == "" {
+		user = old.User
 	}
 	message := fmt.Sprintf("Пользователь 1С базы %s. Пароль сохранится зашифрованным и доступен только вам.", base)
 	for {
