@@ -80,8 +80,7 @@ jobs:
         run: |
           flags="-s -w -X github.com/alisher-nil/agentic1c/internal/version.Version=${{ steps.version.outputs.version }}"
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$flags" -o dist/agentic1c.exe ./cmd/agentic1c
-          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$flags" -o dist/agentic1c-linux-amd64 ./cmd/agentic1c
-          cd dist && sha256sum agentic1c.exe agentic1c-linux-amd64 > SHA256SUMS
+          cd dist && sha256sum agentic1c.exe > SHA256SUMS
 
       - uses: actions/upload-artifact@v7
         with:
@@ -94,6 +93,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/agentic1c.exe dist/agentic1c-linux-amd64 dist/SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" dist/agentic1c.exe dist/SHA256SUMS \
             --title "agentic1c $GITHUB_REF_NAME" \
             --notes "Изменения — в CHANGELOG.md. Плагин: /plugin install agentic1c --marketplace alisher-nil/agentic1c."
