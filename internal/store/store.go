@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 )
 
 // Connection — подключение к одной базе.
@@ -25,24 +24,17 @@ type Connection struct {
 	MaskKey []byte
 }
 
-// Store читает и сохраняет подключения.
-type Store interface {
-	Save(c Connection) error
-	Load(base string) (Connection, error)
-	List() ([]string, error)
-}
-
 // Protector шифрует секреты. Реализация зависит от ОС.
 type Protector interface {
 	Protect(data []byte) ([]byte, error)
 	Unprotect(data []byte) ([]byte, error)
 }
 
-// NotConfiguredError — подключения с таким именем нет.
+// NotConfiguredError — подключения с таким именем нет. Как его настроить, подсказывает вызывающий.
 type NotConfiguredError struct{ Base string }
 
 func (e *NotConfiguredError) Error() string {
-	return fmt.Sprintf("подключение %s не настроено: пользователь один раз выполняет в своём терминале agentic1c login %s", e.Base, e.Base)
+	return fmt.Sprintf("подключение %s не настроено", e.Base)
 }
 
 var baseName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -156,7 +148,7 @@ func (s *FileStore) Load(base string) (Connection, error) {
 	}
 	password, err := s.open(f.Password)
 	if err != nil {
-		return Connection{}, fmt.Errorf("подключение %s: пароль не расшифрован (сохранён другим пользователем Windows?), повторите agentic1c login %s: %w", base, base, err)
+		return Connection{}, fmt.Errorf("подключение %s: пароль не расшифрован (сохранён другим пользователем Windows?), нужен повторный вход: %w", base, err)
 	}
 	key, err := s.open(f.MaskKey)
 	if err != nil {
@@ -205,49 +197,4 @@ func (s *FileStore) open(text string) ([]byte, error) {
 		return nil, err
 	}
 	return s.protector.Unprotect(sealed)
-}
-
-// MemoryStore хранит подключения в памяти. Для тестов.
-type MemoryStore struct {
-	mu    sync.Mutex
-	items map[string]Connection
-}
-
-// NewMemoryStore создаёт пустое хранилище в памяти.
-func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{items: map[string]Connection{}}
-}
-
-func (m *MemoryStore) Save(c Connection) error {
-	if err := ValidateBase(c.Base); err != nil {
-		return err
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.items[c.Base] = c
-	return nil
-}
-
-func (m *MemoryStore) Load(base string) (Connection, error) {
-	if err := ValidateBase(base); err != nil {
-		return Connection{}, err
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	c, ok := m.items[base]
-	if !ok {
-		return Connection{}, &NotConfiguredError{Base: base}
-	}
-	return c, nil
-}
-
-func (m *MemoryStore) List() ([]string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	names := make([]string, 0, len(m.items))
-	for name := range m.items {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names, nil
 }

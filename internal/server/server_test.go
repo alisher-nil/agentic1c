@@ -18,6 +18,7 @@ import (
 	"github.com/alisher-nil/agentic1c/internal/publish"
 	"github.com/alisher-nil/agentic1c/internal/service"
 	"github.com/alisher-nil/agentic1c/internal/store"
+	"github.com/alisher-nil/agentic1c/internal/store/storetest"
 )
 
 // fake1C отвечает вместо расширения в базе. Все данные вымышлены.
@@ -60,7 +61,7 @@ func (f *fake1C) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type env struct {
 	t     *testing.T
 	fake  *fake1C
-	store *store.MemoryStore
+	store *storetest.Memory
 	cs    *mcp.ClientSession
 }
 
@@ -70,7 +71,7 @@ func newEnv(t *testing.T, noMask bool) *env {
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 
-	st := store.NewMemoryStore()
+	st := storetest.New()
 	st.Save(store.Connection{Base: "mock", URL: srv.URL + "/base/hs/agentic1c", User: "Проверка", Password: "учебный", MaskKey: []byte("учебный ключ")})
 
 	ctx := context.Background()
@@ -359,7 +360,7 @@ func TestFailures(t *testing.T) {
 	e.store.Save(store.Connection{Base: "remote", URL: "http://example.com/base/hs/agentic1c", User: "u", Password: "p"})
 	e.mustFail("query", map[string]any{"query": "ВЫБРАТЬ 1", "base": "remote"}, "локальным")
 	e.mustFail("query", map[string]any{"query": "ВЫБРАТЬ 1", "base": "нет"}, "недопустимое имя")
-	e.mustFail("query", map[string]any{"query": "ВЫБРАТЬ 1", "base": "none"}, "не настроено")
+	e.mustFail("query", map[string]any{"query": "ВЫБРАТЬ 1", "base": "none"}, "подключение none не настроено: вход — инструмент login.*agentic1c login none")
 	e.mustFail("query", q, "несколько, укажите base: mock, remote")
 }
 
@@ -367,13 +368,13 @@ func TestLoginAndPublish(t *testing.T) {
 	f := &fake1C{status: 200, reply: `{"service":"agentic1c","version":"0.1.0","api":1,"user":"Claude"}`}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
-	st := store.NewMemoryStore()
+	st := storetest.New()
 
 	var gotPublish publish.Options
 	opts := Options{
 		Store: st,
 		// Вместо окна Windows — «пользователь» вводит учётные данные сам.
-		Login: func(ctx context.Context, s store.Store, base, url, user string) (service.Info, error) {
+		Login: func(ctx context.Context, s account.Store, base, url, user string) (service.Info, error) {
 			if url == "" {
 				url = srv.URL + "/" + base + "/hs/agentic1c"
 			}

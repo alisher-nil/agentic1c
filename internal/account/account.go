@@ -13,15 +13,17 @@ import (
 	"github.com/alisher-nil/agentic1c/internal/store"
 )
 
-// DefaultURL — адрес сервиса при публикации командой publish.
-func DefaultURL(base string) string {
-	return "http://localhost/" + base + "/hs/agentic1c"
+// Store — хранилище подключений, которое нужно входу: store.FileStore или storetest.Memory.
+type Store interface {
+	Save(store.Connection) error
+	Load(base string) (store.Connection, error)
+	List() ([]string, error)
 }
 
 // Save проверяет имя и пароль вызовом /version и сохраняет подключение.
-// Пустой url — адрес прежнего подключения, а если его нет — DefaultURL.
+// Пустой url — адрес прежнего подключения, а если его нет — service.DefaultURL.
 // Ключ меток сохраняется при смене пароля, чтобы метки остались прежними.
-func Save(ctx context.Context, st store.Store, base, url, user, password string) (service.Info, error) {
+func Save(ctx context.Context, st Store, base, url, user, password string) (service.Info, error) {
 	if err := store.ValidateBase(base); err != nil {
 		return service.Info{}, err
 	}
@@ -31,7 +33,7 @@ func Save(ctx context.Context, st store.Store, base, url, user, password string)
 		url = old.URL
 	}
 	if url == "" {
-		url = DefaultURL(base)
+		url = service.DefaultURL(base)
 	}
 	client, err := service.New(url, user, password)
 	if err != nil {
@@ -64,7 +66,7 @@ func Save(ctx context.Context, st store.Store, base, url, user, password string)
 
 // PromptAndSave спрашивает имя и пароль в системном окне и сохраняет подключение.
 // Имя по умолчанию — из прежнего подключения. Пароль не покидает программу.
-func PromptAndSave(ctx context.Context, st store.Store, base, url, user string) (service.Info, error) {
+func PromptAndSave(ctx context.Context, st Store, base, url, user string) (service.Info, error) {
 	if err := store.ValidateBase(base); err != nil {
 		return service.Info{}, err
 	}

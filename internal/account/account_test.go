@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/alisher-nil/agentic1c/internal/store"
+	"github.com/alisher-nil/agentic1c/internal/store/storetest"
 )
 
 // fakeService отвечает на /version вместо расширения: принимает только пароль «учебный».
@@ -27,7 +27,7 @@ func fakeService(t *testing.T) *httptest.Server {
 
 func TestSaveKeepsURLAndMaskKey(t *testing.T) {
 	srv := fakeService(t)
-	st := store.NewMemoryStore()
+	st := storetest.New()
 	ctx := context.Background()
 	url := srv.URL + "/b/hs/agentic1c"
 
@@ -55,7 +55,7 @@ func TestSaveKeepsURLAndMaskKey(t *testing.T) {
 
 func TestSaveRejects(t *testing.T) {
 	srv := fakeService(t)
-	st := store.NewMemoryStore()
+	st := storetest.New()
 	ctx := context.Background()
 
 	if _, err := Save(ctx, st, "b", srv.URL, "Проверка", "неверный"); err == nil {

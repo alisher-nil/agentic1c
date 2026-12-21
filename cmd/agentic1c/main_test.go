@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/alisher-nil/agentic1c/internal/service"
+	"github.com/alisher-nil/agentic1c/internal/store"
 )
 
 func TestSplitBase(t *testing.T) {
@@ -35,6 +36,9 @@ func TestExplain(t *testing.T) {
 	}
 	if got := explain(&service.HTTPError{Status: 403}); !strings.Contains(got, "ag_ЧтениеДанных") {
 		t.Errorf("403: %s", got)
+	}
+	if got := explain(&store.NotConfiguredError{Base: "b"}); got != "подключение b не настроено: выполните agentic1c login b" {
+		t.Errorf("не настроено: %s", got)
 	}
 	if got := explain(errors.New("другое")); got != "другое" {
 		t.Errorf("прочее: %s", got)
