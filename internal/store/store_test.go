@@ -28,10 +28,11 @@ func xor(b []byte) []byte {
 	return out
 }
 
-func testStores(t *testing.T) map[string]Store {
-	return map[string]Store{
-		"file":   NewFileStore(t.TempDir(), xorProtector{}),
-		"memory": NewMemoryStore(),
+// testStores — хранилища под проверкой. storetest.Memory проверяется в своём пакете:
+// отсюда его не импортировать, будет цикл импорта.
+func testStores(t *testing.T) map[string]*FileStore {
+	return map[string]*FileStore{
+		"file": NewFileStore(t.TempDir(), xorProtector{}),
 	}
 }
 
@@ -58,7 +59,7 @@ func TestRoundTrip(t *testing.T) {
 func TestErrors(t *testing.T) {
 	for name, s := range testStores(t) {
 		var nc *NotConfiguredError
-		if _, err := s.Load("none"); !errors.As(err, &nc) || !strings.Contains(err.Error(), "agentic1c login none") {
+		if _, err := s.Load("none"); !errors.As(err, &nc) || nc.Base != "none" {
 			t.Errorf("%s: %v", name, err)
 		}
 		if _, err := s.Load("нет"); err == nil || !strings.Contains(err.Error(), "недопустимое имя") {

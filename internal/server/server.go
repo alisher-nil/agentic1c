@@ -22,13 +22,13 @@ import (
 
 // Options — настройки сервера.
 type Options struct {
-	Store store.Store
+	Store account.Store
 	// NoMask показывает данные без меток. Включает только пользователь, в настройках запуска.
 	NoMask bool
 	// Timeout — ожидание ответа базы по умолчанию.
 	Timeout time.Duration
 	// Login спрашивает имя и пароль у пользователя и сохраняет подключение. По умолчанию — окно Windows.
-	Login func(ctx context.Context, st store.Store, base, url, user string) (service.Info, error)
+	Login func(ctx context.Context, st account.Store, base, url, user string) (service.Info, error)
 	// Publish публикует базу в Apache. По умолчанию — с запросом прав администратора через UAC.
 	Publish func(o publish.Options) (string, error)
 }
@@ -140,7 +140,7 @@ func (h *handlers) open(base string) (*session, error) {
 	}
 	conn, err := h.opts.Store.Load(base)
 	if err != nil {
-		return nil, err
+		return nil, errors.New(explain(err))
 	}
 	client, err := service.New(conn.URL, conn.User, conn.Password)
 	if err != nil {
@@ -175,9 +175,12 @@ func call[T any](ctx context.Context, s *session, timeout time.Duration, onTimeo
 	return r, nil
 }
 
-// explain добавляет к ошибке сервиса, что делать агенту.
+// explain добавляет к ошибке сервиса или хранилища, что делать агенту.
 func explain(err error) string {
+	var nc *store.NotConfiguredError
 	switch {
+	case errors.As(err, &nc):
+		return err.Error() + ": вход — инструмент login (пользователь вводит пароль в окне) или agentic1c login " + nc.Base + " в терминале пользователя"
 	case errors.Is(err, service.ErrUnauthorized):
 		return err.Error() + ": вход заново — login (пользователь вводит пароль в окне) или agentic1c login в его терминале"
 	case errors.Is(err, service.ErrForbidden):

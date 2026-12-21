@@ -88,10 +88,13 @@ func report(err error) int {
 	return 0
 }
 
-// explain добавляет к ошибке сервиса, что делать человеку в терминале.
+// explain добавляет к ошибке сервиса или хранилища, что делать человеку в терминале.
 // Подсказки агенту — в пакете server: у него свои инструменты.
 func explain(err error) string {
+	var nc *store.NotConfiguredError
 	switch {
+	case errors.As(err, &nc):
+		return err.Error() + ": выполните agentic1c login " + nc.Base
 	case errors.Is(err, service.ErrUnauthorized):
 		return err.Error() + ": проверьте имя и пароль — agentic1c login <база>"
 	case errors.Is(err, service.ErrForbidden):
@@ -166,7 +169,7 @@ func login(args []string) error {
 	return nil
 }
 
-func consoleLogin(st store.Store, base, url, user string) (service.Info, error) {
+func consoleLogin(st account.Store, base, url, user string) (service.Info, error) {
 	in := bufio.NewReader(os.Stdin)
 	if user == "" {
 		fmt.Fprintf(os.Stderr, "Пользователь 1С базы %s: ", base)
