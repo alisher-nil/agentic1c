@@ -1,6 +1,6 @@
 {
   "name": "agentic1c",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Запросы к базе 1С и выполнение кода в ней для агента разработки: сервер MCP и расширение Agentic1C.",
   "author": { "name": "alisher-nil", "url": "https://github.com/alisher-nil" },
   "homepage": "https://github.com/alisher-nil/agentic1c",
