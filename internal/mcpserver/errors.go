@@ -49,3 +49,41 @@ func explain(err error, onTimeout string) string {
 	}
 	return err.Error()
 }
+
+// errorKind — вид ошибки для журнала: по нему видно, что случилось, без текста, в котором бывают данные.
+func errorKind(err error) string {
+	var (
+		nc *store.NotConfiguredError
+		mb *app.MultipleBasesError
+		te *app.TimeoutError
+	)
+	switch {
+	case errors.As(err, &te):
+		return "timeout"
+	case errors.Is(err, service.ErrCanceled):
+		return "canceled"
+	case errors.As(err, &nc):
+		return "not_configured"
+	case errors.Is(err, app.ErrNoConnections):
+		return "no_connections"
+	case errors.As(err, &mb):
+		return "multiple_bases"
+	case errors.Is(err, errNoPrompter):
+		return "login_unavailable"
+	case errors.Is(err, service.ErrUnauthorized):
+		return "unauthorized"
+	case errors.Is(err, service.ErrForbidden):
+		return "forbidden"
+	case errors.Is(err, service.ErrNotFound):
+		return "not_found"
+	case errors.Is(err, service.ErrNotLocal):
+		return "not_local"
+	case errors.Is(err, service.ErrTooLarge):
+		return "too_large"
+	}
+	var he *service.HTTPError
+	if errors.As(err, &he) {
+		return fmt.Sprintf("http_%d", he.Status)
+	}
+	return "other"
+}
