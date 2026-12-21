@@ -24,6 +24,7 @@ import (
 	"github.com/alisher-nil/agentic1c/internal/server"
 	"github.com/alisher-nil/agentic1c/internal/service"
 	"github.com/alisher-nil/agentic1c/internal/store"
+	"github.com/alisher-nil/agentic1c/internal/store/dpapi"
 	"github.com/alisher-nil/agentic1c/internal/version"
 )
 
@@ -123,8 +124,18 @@ func splitBase(fs *flag.FlagSet, args []string) (string, error) {
 	return base, store.ValidateBase(base)
 }
 
+// defaultStore — хранилище подключений в каталоге по умолчанию. Единственное место, где выбирается
+// провайдер секретов: сейчас DPAPI (только Windows).
+func defaultStore() (*store.FileStore, error) {
+	dir, err := store.DefaultDir()
+	if err != nil {
+		return nil, err
+	}
+	return store.NewFileStore(dir, dpapi.New()), nil
+}
+
 func serve() error {
-	st, err := store.Default()
+	st, err := defaultStore()
 	if err != nil {
 		return err
 	}
@@ -148,7 +159,7 @@ func login(args []string) error {
 			return err
 		}
 	}
-	st, err := store.Default()
+	st, err := defaultStore()
 	if err != nil {
 		return err
 	}
@@ -236,7 +247,7 @@ func check(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Default()
+	st, err := defaultStore()
 	if err != nil {
 		return err
 	}

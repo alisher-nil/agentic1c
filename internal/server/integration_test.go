@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/alisher-nil/agentic1c/internal/store"
+	"github.com/alisher-nil/agentic1c/internal/store/dpapi"
 )
 
 // Проверка на настоящей базе. Запускается, только если задано имя подключения:
@@ -24,10 +25,12 @@ func TestIntegration(t *testing.T) {
 	if base == "" {
 		t.Skip("AGENTIC1C_TEST_BASE не задана")
 	}
-	st, err := store.Default()
+	// Как в программе: каталог по умолчанию и DPAPI.
+	dir, err := store.DefaultDir()
 	if err != nil {
 		t.Fatal(err)
 	}
+	st := store.NewFileStore(dir, dpapi.New())
 	ctx := context.Background()
 	ct, sTransport := mcp.NewInMemoryTransports()
 	ss, err := New(Options{Store: st}).Connect(ctx, sTransport, nil)
