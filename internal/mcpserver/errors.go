@@ -1,0 +1,51 @@
+package mcpserver
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/alisher-nil/agentic1c/internal/app"
+	"github.com/alisher-nil/agentic1c/internal/service"
+	"github.com/alisher-nil/agentic1c/internal/store"
+)
+
+// Подсказки при таймауте: запрос или код могут продолжать работать на сервере.
+const (
+	queryTimeoutHint = "Запрос продолжает работать на сервере: не повторять его, а сузить отбор."
+	codeTimeoutHint  = "Код мог продолжить работу на сервере: не повторять, сначала проверить результат."
+)
+
+// errNoPrompter — программа не передала окно ввода пароля.
+var errNoPrompter = errors.New("вход из агента недоступен: пользователь выполняет agentic1c login <база> в своём терминале")
+
+// loginHint — как пользователю войти: пароль агент не спрашивает и не видит.
+const loginHint = "вход — инструмент login (пользователь вводит пароль в окне) или agentic1c login %s в терминале пользователя"
+
+// explain добавляет к ошибке сценария, что делать агенту. Все подсказки агенту — здесь;
+// подсказки человеку в терминале — в cmd/agentic1c. onTimeout — подсказка инструмента при таймауте.
+// Текст ошибки уже без личных данных: их скрывает app.
+func explain(err error, onTimeout string) string {
+	var (
+		nc *store.NotConfiguredError
+		mb *app.MultipleBasesError
+		te *app.TimeoutError
+	)
+	switch {
+	case errors.As(err, &te):
+		return strings.TrimSpace(err.Error() + ". " + onTimeout)
+	case errors.As(err, &nc):
+		return err.Error() + ": " + fmt.Sprintf(loginHint, nc.Base)
+	case errors.Is(err, app.ErrNoConnections):
+		return err.Error() + ": " + fmt.Sprintf(loginHint, "<база>")
+	case errors.As(err, &mb):
+		return "подключений несколько, укажите base: " + strings.Join(mb.Names, ", ")
+	case errors.Is(err, service.ErrUnauthorized):
+		return err.Error() + ": вход заново — login (пользователь вводит пароль в окне) или agentic1c login в его терминале"
+	case errors.Is(err, service.ErrForbidden):
+		return err.Error() + ": пользователю 1С не назначена роль ag_ЧтениеДанных или ag_ВыполнениеКода — сказать пользователю"
+	case errors.Is(err, service.ErrNotFound):
+		return err.Error() + ": база не опубликована (publish) или расширение Agentic1C не загружено"
+	}
+	return err.Error()
+}

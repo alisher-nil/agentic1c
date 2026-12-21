@@ -149,7 +149,7 @@ func serve() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	opts := mcpserver.Options{Store: st, NoMask: os.Getenv("AGENTIC1C_NO_MASK") == "1", App: newApp(st)}
+	opts := mcpserver.Options{App: newApp(st)}
 	if credprompt.Supported() {
 		opts.Prompter = windowPrompter{}
 	}

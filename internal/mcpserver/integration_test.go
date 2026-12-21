@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/alisher-nil/agentic1c/internal/app"
 	"github.com/alisher-nil/agentic1c/internal/store"
 	"github.com/alisher-nil/agentic1c/internal/store/dpapi"
 )
@@ -33,7 +34,7 @@ func TestIntegration(t *testing.T) {
 	st := store.NewFileStore(dir, dpapi.New())
 	ctx := context.Background()
 	ct, sTransport := mcp.NewInMemoryTransports()
-	ss, err := New(Options{Store: st}).Connect(ctx, sTransport, nil)
+	ss, err := New(Options{App: app.New(app.Options{Store: st})}).Connect(ctx, sTransport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

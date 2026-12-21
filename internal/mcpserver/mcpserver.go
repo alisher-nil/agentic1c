@@ -1,4 +1,7 @@
 // Package mcpserver — сервер MCP: инструменты для запросов к базе 1С и выполнения кода в ней.
+//
+// Пакет только переводит вызовы MCP в сценарии app и обратно: описания и схемы инструментов, лимит ответа,
+// предупреждения и подсказки агенту. Работу с базой, маскировку и вход выполняет app.
 package mcpserver
 
 import (
@@ -6,35 +9,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/alisher-nil/agentic1c/internal/app"
-	"github.com/alisher-nil/agentic1c/internal/mask"
 	"github.com/alisher-nil/agentic1c/internal/params"
-	"github.com/alisher-nil/agentic1c/internal/service"
-	"github.com/alisher-nil/agentic1c/internal/store"
 	"github.com/alisher-nil/agentic1c/internal/version"
 )
 
 // Options — настройки сервера.
 type Options struct {
-	// Store, NoMask и Timeout нужны инструментам, которые ещё не переведены на App (этап C4).
-	Store app.Store
-	// NoMask показывает данные без меток. Включает только пользователь, в настройках запуска.
-	NoMask bool
-	// Timeout — ожидание ответа базы по умолчанию.
-	Timeout time.Duration
-	// App выполняет вход и публикацию. nil — приложение над Store без публикации.
+	// App выполняет сценарии. Обязателен.
 	App *app.App
 	// Prompter спрашивает имя и пароль у пользователя для инструмента login (окно ОС). nil — вход недоступен.
 	Prompter app.Prompter
 }
-
-// errNoPrompter — программа не передала окно ввода пароля.
-var errNoPrompter = errors.New("вход из агента недоступен: пользователь выполняет agentic1c login <база> в своём терминале")
 
 const instructions = `Инструменты работают с базой 1С через расширение Agentic1C.
 - query — запрос на языке запросов 1С. Ссылка в ответе — {type, value, text}; её можно передать параметром следующего запроса как есть. Дата в параметре — {"type":"Дата","value":"2025-01-31T00:00:00"}.
@@ -48,11 +38,8 @@ const instructions = `Инструменты работают с базой 1С 
 
 // New создаёт сервер с инструментами.
 func New(opts Options) *mcp.Server {
-	if opts.Timeout <= 0 {
-		opts.Timeout = 120 * time.Second
-	}
 	if opts.App == nil {
-		opts.App = app.New(app.Options{Store: opts.Store, NoMask: opts.NoMask, Timeout: opts.Timeout})
+		panic("mcpserver: не задан Options.App")
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "agentic1c", Title: "Agentic 1C", Version: version.Version},
 		&mcp.ServerOptions{Instructions: instructions})
@@ -116,85 +103,18 @@ type handlers struct {
 	opts Options
 }
 
-// session — подключение и маскировщик для одного вызова.
-type session struct {
-	conn   store.Connection
-	client *service.Client
-	mask   *mask.Masker
+// fail переводит ошибку сценария в текст для агента.
+func fail(err error, onTimeout string) error {
+	return errors.New(explain(err, onTimeout))
 }
 
-func (h *handlers) open(base string) (*session, error) {
-	if base == "" {
-		names, err := h.opts.Store.List()
-		if err != nil {
-			return nil, err
-		}
-		switch len(names) {
-		case 0:
-			return nil, errors.New("нет ни одного подключения: пользователь выполняет в своём терминале agentic1c login <база>")
-		case 1:
-			base = names[0]
-		default:
-			return nil, fmt.Errorf("подключений несколько, укажите base: %s", strings.Join(names, ", "))
-		}
+// seconds — ожидание из аргумента timeoutSec; ноль — по умолчанию app.
+func seconds(sec int) time.Duration {
+	if sec <= 0 {
+		return 0
 	}
-	conn, err := h.opts.Store.Load(base)
-	if err != nil {
-		return nil, errors.New(explain(err))
-	}
-	client, err := service.New(conn.URL, conn.User, conn.Password)
-	if err != nil {
-		return nil, err
-	}
-	key := conn.MaskKey
-	if h.opts.NoMask {
-		key = nil
-	}
-	return &session{conn: conn, client: client, mask: mask.New(key)}, nil
+	return time.Duration(sec) * time.Second
 }
-
-func (h *handlers) timeout(sec int) time.Duration {
-	if sec > 0 {
-		return time.Duration(sec) * time.Second
-	}
-	return h.opts.Timeout
-}
-
-// call вызывает метод сервиса с таймаутом и переводит ошибку в понятный агенту текст без личных данных.
-func call[T any](ctx context.Context, s *session, timeout time.Duration, onTimeout string,
-	method func(context.Context) (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	r, err := method(ctx)
-	if errors.Is(err, service.ErrTimeout) {
-		return r, fmt.Errorf("ответа нет %d с. %s", int(timeout.Seconds()), onTimeout)
-	}
-	if err != nil {
-		return r, errors.New(s.mask.Text(explain(err)))
-	}
-	return r, nil
-}
-
-// explain добавляет к ошибке сервиса или хранилища, что делать агенту.
-func explain(err error) string {
-	var nc *store.NotConfiguredError
-	switch {
-	case errors.As(err, &nc):
-		return err.Error() + ": вход — инструмент login (пользователь вводит пароль в окне) или agentic1c login " + nc.Base + " в терминале пользователя"
-	case errors.Is(err, service.ErrUnauthorized):
-		return err.Error() + ": вход заново — login (пользователь вводит пароль в окне) или agentic1c login в его терминале"
-	case errors.Is(err, service.ErrForbidden):
-		return err.Error() + ": пользователю 1С не назначена роль ag_ЧтениеДанных или ag_ВыполнениеКода — сказать пользователю"
-	case errors.Is(err, service.ErrNotFound):
-		return err.Error() + ": база не опубликована (publish) или расширение Agentic1C не загружено"
-	}
-	return err.Error()
-}
-
-const (
-	queryTimeoutHint = "Запрос продолжает работать на сервере: не повторять его, а сузить отбор."
-	codeTimeoutHint  = "Код мог продолжить работу на сервере: не повторять, сначала проверить результат."
-)
 
 // --- bases ---
 
@@ -218,26 +138,17 @@ type BasesOutput struct {
 
 func (h *handlers) bases(ctx context.Context, _ *mcp.CallToolRequest, _ BasesInput) (*mcp.CallToolResult, BasesOutput, error) {
 	out := BasesOutput{Program: version.Version, Bases: []BaseInfo{}}
-	names, err := h.opts.Store.List()
+	statuses, err := h.opts.App.Bases(ctx)
 	if err != nil {
-		return nil, out, err
+		return nil, out, fail(err, "")
 	}
-	for _, name := range names {
-		info := BaseInfo{Name: name}
-		s, err := h.open(name)
-		if err == nil {
-			info.URL, info.User = s.conn.URL, s.conn.User
-			var v service.Info
-			v, err = call(ctx, s, 15*time.Second, "", s.client.Version)
-			info.Extension, info.API, info.SafeMode = v.Version, v.API, v.SafeMode
-			info.Compatible = err == nil && v.API == version.API
-			if err == nil && v.User != "" {
-				info.User = v.User
-			}
-		}
-		if err != nil {
-			info.Error = err.Error()
-		} else if !info.Compatible {
+	for _, st := range statuses {
+		info := BaseInfo{Name: st.Name, URL: st.URL, User: st.User, Extension: st.Info.Version, API: st.Info.API,
+			Compatible: st.Compatible, SafeMode: st.Info.SafeMode}
+		switch {
+		case st.Err != nil:
+			info.Error = explain(st.Err, "")
+		case !st.Compatible:
 			info.Error = fmt.Sprintf("протокол расширения %d, программа ждёт %d: обновите расширение или программу", info.API, version.API)
 		}
 		out.Bases = append(out.Bases, info)
@@ -269,7 +180,7 @@ func (h *handlers) login(ctx context.Context, _ *mcp.CallToolRequest, in LoginIn
 	// Адреса во входе нет: его задаёт только пользователь (agentic1c login --url), см. app.LoginRequest.
 	info, err := h.opts.App.Login(ctx, app.LoginRequest{Base: in.Base, User: in.User}, h.opts.Prompter)
 	if err != nil {
-		return nil, out, errors.New(explain(err))
+		return nil, out, fail(err, "")
 	}
 	return nil, LoginOutput{Base: in.Base, User: info.User, Extension: info.Version, API: info.API,
 		Compatible: info.API == version.API, SafeMode: info.SafeMode}, nil
@@ -289,7 +200,10 @@ func (h *handlers) publish(_ context.Context, _ *mcp.CallToolRequest, in Publish
 	// Каталога Apache в запросе нет: его задаёт только пользователь (agentic1c publish --apache-root),
 	// см. app.PublishRequest.
 	msg, err := h.opts.App.Publish(app.PublishRequest{Base: in.Base, Server: in.Server, Remove: in.Remove})
-	return nil, PublishOutput{Message: msg}, err
+	if err != nil {
+		return nil, PublishOutput{}, fail(err, "")
+	}
+	return nil, PublishOutput{Message: msg}, nil
 }
 
 // --- query ---
@@ -313,51 +227,17 @@ type QueryOutput struct {
 }
 
 func (h *handlers) query(ctx context.Context, _ *mcp.CallToolRequest, in QueryInput) (*mcp.CallToolResult, QueryOutput, error) {
-	var out QueryOutput
-	if strings.TrimSpace(in.Query) == "" {
-		return nil, out, errors.New("текст запроса пуст")
-	}
-	limit := in.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 1000 {
-		return nil, out, errors.New("limit — не больше 1000 строк")
-	}
-	values, err := params.Normalize(in.Parameters)
+	r, err := h.opts.App.Query(ctx, app.QueryRequest{Base: in.Base, Query: in.Query, Parameters: in.Parameters,
+		Limit: in.Limit, Timeout: seconds(in.TimeoutSec)})
 	if err != nil {
-		return nil, out, err
-	}
-	s, err := h.open(in.Base)
-	if err != nil {
-		return nil, out, err
-	}
-	a, err := call(ctx, s, h.timeout(in.TimeoutSec), queryTimeoutHint, func(ctx context.Context) (service.QueryResult, error) {
-		return s.client.Query(ctx, service.QueryRequest{Query: in.Query, Limit: limit, Parameters: values})
-	})
-	if err != nil {
-		return nil, out, err
+		return nil, QueryOutput{}, fail(err, queryTimeoutHint)
 	}
 
-	out = QueryOutput{Columns: a.Columns, Rows: make([][]any, 0, len(a.Rows)), Truncated: a.Truncated,
-		Limited: a.Limited, Masked: s.mask.Enabled(), DurationMs: a.DurationMs}
-	if out.Columns == nil {
-		out.Columns = []string{}
-	}
-	for _, row := range a.Rows {
-		line := make([]any, len(row))
-		for i, v := range row {
-			name := ""
-			if i < len(a.Columns) {
-				name = a.Columns[i]
-			}
-			line[i] = s.mask.Value(v, name)
-		}
-		out.Rows = append(out.Rows, line)
-	}
-	if a.Truncated {
-		out.Note = fmt.Sprintf("Показаны первые %d строк, в базе есть ещё.", limit)
-		if !a.Limited {
+	out := QueryOutput{Columns: r.Columns, Rows: r.Rows, Truncated: r.Truncated, Limited: r.Limited,
+		Masked: r.Masked, DurationMs: r.DurationMs}
+	if r.Truncated {
+		out.Note = fmt.Sprintf("Показаны первые %d строк, в базе есть ещё.", r.Limit)
+		if !r.Limited {
 			out.Note += " Сервер выбрал их все: в запрос с итогами или объединением отбор и ПЕРВЫЕ ставить самому."
 		}
 	}
@@ -412,29 +292,19 @@ type CheckOutput struct {
 }
 
 func (h *handlers) checkQuery(ctx context.Context, _ *mcp.CallToolRequest, in CheckQueryInput) (*mcp.CallToolResult, CheckOutput, error) {
-	return h.check(ctx, in.Base, (*service.Client).CheckQuery, in.Query)
+	r, err := h.opts.App.CheckQuery(ctx, in.Base, in.Query)
+	if err != nil {
+		return nil, CheckOutput{}, fail(err, "")
+	}
+	return nil, CheckOutput{Valid: r.Valid, Error: r.Error}, nil
 }
 
 func (h *handlers) checkCode(ctx context.Context, _ *mcp.CallToolRequest, in CheckCodeInput) (*mcp.CallToolResult, CheckOutput, error) {
-	return h.check(ctx, in.Base, (*service.Client).CheckCode, in.Code)
-}
-
-// checkMethod — метод проверки клиента: (*service.Client).CheckQuery или CheckCode.
-type checkMethod func(*service.Client, context.Context, string) (service.CheckResult, error)
-
-func (h *handlers) check(ctx context.Context, base string, method checkMethod, text string) (*mcp.CallToolResult, CheckOutput, error) {
-	var out CheckOutput
-	s, err := h.open(base)
+	r, err := h.opts.App.CheckCode(ctx, in.Base, in.Code)
 	if err != nil {
-		return nil, out, err
+		return nil, CheckOutput{}, fail(err, "")
 	}
-	a, err := call(ctx, s, h.opts.Timeout, "", func(ctx context.Context) (service.CheckResult, error) {
-		return method(s.client, ctx, text)
-	})
-	if err != nil {
-		return nil, out, err
-	}
-	return nil, CheckOutput{Valid: a.Valid, Error: s.mask.Text(a.Error)}, nil
+	return nil, CheckOutput{Valid: r.Valid, Error: r.Error}, nil
 }
 
 // --- eval, eval_commit ---
@@ -468,46 +338,27 @@ func (h *handlers) evalCommit(ctx context.Context, _ *mcp.CallToolRequest, in Ev
 }
 
 func (h *handlers) run(ctx context.Context, in EvalInput, commit bool) (*mcp.CallToolResult, EvalOutput, error) {
-	var out EvalOutput
-	hasCode, hasExpr := strings.TrimSpace(in.Code) != "", strings.TrimSpace(in.Expression) != ""
-	if hasCode == hasExpr {
-		return nil, out, errors.New("укажите code или expression, одно из двух")
-	}
-	s, err := h.open(in.Base)
+	r, err := h.opts.App.Eval(ctx, app.EvalRequest{Base: in.Base, Code: in.Code, Expression: in.Expression,
+		Commit: commit, Timeout: seconds(in.TimeoutSec)})
 	if err != nil {
-		return nil, out, err
-	}
-	req := service.EvalRequest{Commit: commit}
-	if hasExpr {
-		req.Expression = in.Expression
-	} else {
-		req.Code = in.Code
-	}
-	a, err := call(ctx, s, h.timeout(in.TimeoutSec), codeTimeoutHint, func(ctx context.Context) (service.EvalResult, error) {
-		return s.client.Eval(ctx, req)
-	})
-	if err != nil {
-		return nil, out, err
+		return nil, EvalOutput{}, fail(err, codeTimeoutHint)
 	}
 
-	out = EvalOutput{
-		Success:    a.Success,
-		Type:       a.Type,
-		Result:     s.mask.Value(a.Result, ""),
-		Context:    s.mask.Value(a.Context, ""),
-		Error:      s.mask.Text(a.Error),
-		RolledBack: a.RolledBack,
-		Committed:  commit && !a.RolledBack,
-		Messages:   make([]string, 0, len(a.Messages)),
-		DurationMs: a.DurationMs,
+	out := EvalOutput{
+		Success:    r.Success,
+		Type:       r.Type,
+		Result:     r.Result,
+		Context:    r.Context,
+		Error:      r.Error,
+		RolledBack: r.RolledBack,
+		Committed:  r.Committed,
+		Messages:   r.Messages,
+		DurationMs: r.DurationMs,
 	}
-	for _, m := range a.Messages {
-		out.Messages = append(out.Messages, s.mask.Text(m))
-	}
-	if !commit && !a.RolledBack {
+	if !commit && !r.RolledBack {
 		out.Warnings = append(out.Warnings, "Код сам завершил транзакцию, отката не было: изменения могли остаться в базе.")
 	}
-	if a.UnfinishedTransaction {
+	if r.UnfinishedTransaction {
 		out.Warnings = append(out.Warnings, "Код не завершил свою транзакцию, она отменена: часть изменений не сохранена.")
 	}
 	// Код уже выполнен (а с записью — сохранён), поэтому вместо ошибки — ответ без больших частей.
