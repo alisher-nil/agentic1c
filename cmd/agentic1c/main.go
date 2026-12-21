@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -37,6 +38,7 @@ const usage = `agentic1c %s — запросы к базе 1С и выполне
 
 Подключения хранятся в %%USERPROFILE%%\.agentic1c (или в AGENTIC1C_HOME).
 AGENTIC1C_NO_MASK=1 у сервера показывает данные без меток.
+AGENTIC1C_LOG — журнал сервера в stderr: debug, info (по умолчанию), warn, error, off.
 `
 
 func main() {
@@ -125,6 +127,23 @@ func defaultStore() (*store.FileStore, error) {
 	return store.NewFileStore(dir, dpapi.New()), nil
 }
 
+// newLogger — журнал сервера в stderr: его сохраняет Claude Code. level — AGENTIC1C_LOG:
+// debug, info (по умолчанию), warn, error или off. При неверном уровне — журнал info и ошибка.
+func newLogger(level string) (*slog.Logger, error) {
+	var l slog.Level
+	switch strings.ToLower(level) {
+	case "off":
+		return slog.New(slog.DiscardHandler), nil
+	case "":
+		l = slog.LevelInfo
+	default:
+		if err := l.UnmarshalText([]byte(level)); err != nil {
+			return slog.New(slog.NewTextHandler(os.Stderr, nil)), fmt.Errorf("AGENTIC1C_LOG=%s: ждём debug, info, warn, error или off", level)
+		}
+	}
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: l})), nil
+}
+
 // newApp — приложение над хранилищем.
 func newApp(st app.Store) *app.App {
 	return app.New(app.Options{Store: st, NoMask: os.Getenv("AGENTIC1C_NO_MASK") == "1"})
@@ -137,7 +156,18 @@ func serve() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	opts := mcpserver.Options{App: newApp(st)}
+	// Опечатка в уровне журнала не должна мешать работе: сервер запускается с info и предупреждает.
+	logger, logErr := newLogger(os.Getenv("AGENTIC1C_LOG"))
+	if logErr != nil {
+		logger.Warn(logErr.Error() + "; журнал — с уровнем info")
+	}
+	a := newApp(st)
+	names, _ := a.Connections()
+	logger.Info("сервер MCP запущен", "version", version.Version, "connections", len(names))
+	if os.Getenv("AGENTIC1C_NO_MASK") == "1" {
+		logger.Warn("метки выключены (AGENTIC1C_NO_MASK=1): личные данные идут агенту как есть")
+	}
+	opts := mcpserver.Options{App: a, Log: logger}
 	if credprompt.Supported() {
 		opts.Prompter = windowPrompter{}
 	}
