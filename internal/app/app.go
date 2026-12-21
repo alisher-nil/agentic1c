@@ -24,7 +24,7 @@ type Store interface {
 const (
 	// DefaultTimeout — ожидание ответа на запрос, код и проверку, если вызывающий не задал своё.
 	DefaultTimeout = 120 * time.Second
-	// StatusTimeout — ожидание /version при проверке связи с базой.
+	// StatusTimeout — ожидание /version при проверке связи с базой по умолчанию (bases).
 	StatusTimeout = 15 * time.Second
 	// DefaultLimit и MaxLimit — число строк запроса по умолчанию и наибольшее.
 	DefaultLimit = 100

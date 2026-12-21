@@ -228,3 +228,22 @@ func TestBases(t *testing.T) {
 		t.Errorf("недоступная: %+v", gone)
 	}
 }
+
+// Status ждёт столько, сколько попросили: check в терминале — дольше, чем bases у агента.
+func TestStatusTimeout(t *testing.T) {
+	st := storetest.New()
+	newFake(t, st, "slow").set(200, `{"version":"0.1.0","api":1}`, 300*time.Millisecond)
+	a := New(Options{Store: st})
+	ctx := context.Background()
+
+	var te *TimeoutError
+	if s := a.Status(ctx, "slow", 100*time.Millisecond); !errors.As(s.Err, &te) || te.After != 100*time.Millisecond || s.URL == "" {
+		t.Fatalf("короткое ожидание: %+v", s)
+	}
+	if s := a.Status(ctx, "slow", time.Second); s.Err != nil || !s.Compatible {
+		t.Fatalf("длинное ожидание: %+v", s)
+	}
+	if s := a.Status(ctx, "slow", 0); s.Err != nil {
+		t.Fatalf("ожидание по умолчанию (%v): %+v", StatusTimeout, s)
+	}
+}
