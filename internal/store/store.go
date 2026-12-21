@@ -1,5 +1,6 @@
 // Package store хранит подключения к базам: адрес сервиса, имя и пароль пользователя 1С, ключ меток.
-// Пароль и ключ шифруются средствами ОС (Protector), остальное лежит открыто.
+// Пароль и ключ шифрует Protector, остальное лежит открыто. Пакет не зависит от ОС: провайдера секретов
+// (например, store/dpapi) выбирает и передаёт программа.
 package store
 
 import (
@@ -24,7 +25,7 @@ type Connection struct {
 	MaskKey []byte
 }
 
-// Protector шифрует секреты. Реализация зависит от ОС.
+// Protector шифрует секреты подключения: пароль и ключ меток. Реализации — отдельные пакеты (store/dpapi).
 type Protector interface {
 	Protect(data []byte) ([]byte, error)
 	Unprotect(data []byte) ([]byte, error)
@@ -57,15 +58,6 @@ func DefaultDir() (string, error) {
 		return "", fmt.Errorf("не найден домашний каталог: %w", err)
 	}
 	return filepath.Join(home, ".agentic1c"), nil
-}
-
-// Default — хранилище в каталоге по умолчанию с шифрованием средствами ОС.
-func Default() (*FileStore, error) {
-	dir, err := DefaultDir()
-	if err != nil {
-		return nil, err
-	}
-	return NewFileStore(dir, platformProtector()), nil
 }
 
 // FileStore хранит каждое подключение в файле <каталог>/<база>.json.

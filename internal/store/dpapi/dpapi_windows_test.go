@@ -1,6 +1,6 @@
 //go:build windows
 
-package store
+package dpapi
 
 import (
 	"bytes"
@@ -8,7 +8,7 @@ import (
 )
 
 func TestDPAPI(t *testing.T) {
-	p := platformProtector()
+	p := New()
 	secret := []byte("учебный пароль")
 	sealed, err := p.Protect(secret)
 	if err != nil {
