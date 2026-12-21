@@ -3,12 +3,10 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -18,7 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/term"
 
-	"github.com/alisher-nil/agentic1c/internal/account"
+	"github.com/alisher-nil/agentic1c/internal/app"
 	"github.com/alisher-nil/agentic1c/internal/credprompt"
 	"github.com/alisher-nil/agentic1c/internal/publish"
 	"github.com/alisher-nil/agentic1c/internal/server"
@@ -134,6 +132,16 @@ func defaultStore() (*store.FileStore, error) {
 	return store.NewFileStore(dir, dpapi.New()), nil
 }
 
+// newApp — приложение над хранилищем; публикация — через UAC.
+func newApp(st app.Store) *app.App {
+	return app.New(app.Options{Store: st, NoMask: os.Getenv("AGENTIC1C_NO_MASK") == "1", Publish: publishElevated})
+}
+
+// publishElevated публикует базу по запросу агента: каталог Apache — по службе, права — через UAC.
+func publishElevated(r app.PublishRequest) (string, error) {
+	return publish.RunElevated(publish.Options{Base: r.Base, Server: r.Server, Remove: r.Remove})
+}
+
 func serve() error {
 	st, err := defaultStore()
 	if err != nil {
@@ -141,8 +149,11 @@ func serve() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	srv := server.New(server.Options{Store: st, NoMask: os.Getenv("AGENTIC1C_NO_MASK") == "1"})
-	return srv.Run(ctx, &mcp.StdioTransport{})
+	opts := server.Options{Store: st, NoMask: os.Getenv("AGENTIC1C_NO_MASK") == "1", App: newApp(st)}
+	if credprompt.Supported() {
+		opts.Prompter = windowPrompter{}
+	}
+	return server.New(opts).Run(ctx, &mcp.StdioTransport{})
 }
 
 func login(args []string) error {
@@ -154,22 +165,16 @@ func login(args []string) error {
 	if err != nil {
 		return err
 	}
-	if *url != "" {
-		if err := service.AssertLocal(*url); err != nil {
-			return err
-		}
-	}
 	st, err := defaultStore()
 	if err != nil {
 		return err
 	}
 
-	var info service.Info
-	if !*console && credprompt.Supported() {
-		info, err = account.PromptAndSave(context.Background(), st, base, *url, *user)
-	} else {
-		info, err = consoleLogin(st, base, *url, *user)
+	var p app.Prompter = windowPrompter{}
+	if *console || !credprompt.Supported() {
+		p = newConsolePrompter(*user == "")
 	}
+	info, err := newApp(st).Login(context.Background(), app.LoginRequest{Base: base, URL: *url, User: *user}, p)
 	if err != nil {
 		return err
 	}
@@ -178,67 +183,6 @@ func login(args []string) error {
 		fmt.Printf("Внимание: протокол расширения %d, программа ждёт %d. Обновите расширение или программу.\n", info.API, version.API)
 	}
 	return nil
-}
-
-func consoleLogin(st account.Store, base, url, user string) (service.Info, error) {
-	in := bufio.NewReader(os.Stdin)
-	if user == "" {
-		fmt.Fprintf(os.Stderr, "Пользователь 1С базы %s: ", base)
-		line, err := in.ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return service.Info{}, err
-		}
-		user = strings.TrimSpace(line)
-	}
-	if user == "" {
-		return service.Info{}, errors.New("имя пользователя не введено")
-	}
-	fmt.Fprint(os.Stderr, "Пароль: ")
-	password, err := readPassword(in)
-	fmt.Fprintln(os.Stderr)
-	if err != nil {
-		return service.Info{}, err
-	}
-	return account.Save(context.Background(), st, base, url, user, password)
-}
-
-// readPassword читает пароль, показывая звёздочку на каждый символ; если stdin не терминал — строкой.
-func readPassword(in *bufio.Reader) (string, error) {
-	fd := int(os.Stdin.Fd())
-	if !term.IsTerminal(fd) {
-		line, err := in.ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return "", err
-		}
-		return strings.TrimRight(line, "\r\n"), nil
-	}
-	state, err := term.MakeRaw(fd)
-	if err != nil {
-		return "", err
-	}
-	defer term.Restore(fd, state)
-
-	var password []rune
-	for {
-		r, _, err := in.ReadRune()
-		if err != nil {
-			return "", err
-		}
-		switch {
-		case r == '\r' || r == '\n':
-			return string(password), nil
-		case r == 3: // Ctrl+C
-			return "", errors.New("ввод прерван")
-		case r == 8 || r == 127: // Backspace
-			if len(password) > 0 {
-				password = password[:len(password)-1]
-				fmt.Fprint(os.Stderr, "\b \b")
-			}
-		case r >= ' ':
-			password = append(password, r)
-			fmt.Fprint(os.Stderr, "*")
-		}
-	}
 }
 
 func check(args []string) error {
