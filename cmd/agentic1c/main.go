@@ -82,10 +82,24 @@ func run(args []string) int {
 
 func report(err error) int {
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Ошибка:", err)
+		fmt.Fprintln(os.Stderr, "Ошибка:", explain(err))
 		return 1
 	}
 	return 0
+}
+
+// explain добавляет к ошибке сервиса, что делать человеку в терминале.
+// Подсказки агенту — в пакете server: у него свои инструменты.
+func explain(err error) string {
+	switch {
+	case errors.Is(err, service.ErrUnauthorized):
+		return err.Error() + ": проверьте имя и пароль — agentic1c login <база>"
+	case errors.Is(err, service.ErrForbidden):
+		return err.Error() + ": назначьте пользователю 1С роли ag_ЧтениеДанных и ag_ВыполнениеКода"
+	case errors.Is(err, service.ErrNotFound):
+		return err.Error() + ": опубликуйте базу (agentic1c publish <база>) и загрузите расширение Agentic1C"
+	}
+	return err.Error()
 }
 
 // splitBase отделяет имя базы от ключей: оно может стоять и до, и после них.

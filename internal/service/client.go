@@ -23,6 +23,14 @@ type Client struct {
 	http     *http.Client
 }
 
+// transport — общий для всех клиентов процесса: соединения переиспользуются, простаивающие закрываются
+// по таймауту. Прокси не используется: сервис локальный, а через прокси ушёл бы пароль.
+var transport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
+}()
+
 // New создаёт клиента. Адрес должен быть локальным: пароль передаётся по HTTP.
 func New(baseURL, user, password string) (*Client, error) {
 	if err := AssertLocal(baseURL); err != nil {
@@ -35,7 +43,7 @@ func New(baseURL, user, password string) (*Client, error) {
 		http: &http.Client{
 			// Перенаправление могло бы увести пароль на другой адрес.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-			Transport:     &http.Transport{Proxy: nil},
+			Transport:     transport,
 		},
 	}, nil
 }
@@ -59,6 +67,14 @@ func AssertLocal(raw string) error {
 	return ErrNotLocal
 }
 
+// Ответы сервиса, которые вызывающий различает: errors.Is(err, ErrUnauthorized) и т.д.
+// Что с ними делать, решает вызывающий: подсказки агенту и человеку разные.
+var (
+	ErrUnauthorized = errors.New("сервис не принял имя или пароль (401)")
+	ErrForbidden    = errors.New("нет прав на метод сервиса (403)")
+	ErrNotFound     = errors.New("сервис не найден (404)")
+)
+
 // HTTPError — сервис ответил не 200. Detail может содержать данные базы: перед показом их скрывают.
 type HTTPError struct {
 	Status int
@@ -66,15 +82,28 @@ type HTTPError struct {
 }
 
 func (e *HTTPError) Error() string {
-	switch e.Status {
-	case http.StatusUnauthorized:
-		return "сервис не принял имя или пароль (401): пользователь повторяет agentic1c login"
-	case http.StatusForbidden:
-		return "нет прав (403): пользователю 1С не назначена роль ag_ЧтениеДанных или ag_ВыполнениеКода"
-	case http.StatusNotFound:
-		return "сервис не найден (404): база не опубликована или расширение Agentic1C не загружено"
+	if known := e.kind(); known != nil {
+		return known.Error()
 	}
 	return fmt.Sprintf("сервис ответил %d: %s", e.Status, e.Detail)
+}
+
+// Is сопоставляет код ответа с ErrUnauthorized, ErrForbidden и ErrNotFound.
+func (e *HTTPError) Is(target error) bool {
+	known := e.kind()
+	return known != nil && known == target
+}
+
+func (e *HTTPError) kind() error {
+	switch e.Status {
+	case http.StatusUnauthorized:
+		return ErrUnauthorized
+	case http.StatusForbidden:
+		return ErrForbidden
+	case http.StatusNotFound:
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ErrTimeout — ответа нет за отведённое время. Работа на сервере при этом может продолжаться.
@@ -91,9 +120,9 @@ const MaxResponse = 32 << 20
 // ErrTooLarge — ответ больше MaxResponse.
 var ErrTooLarge = errors.New("ответ сервиса больше 32 МБ: уменьшите выборку (меньше строк или колонок, без длинных текстов и хранилищ значений)")
 
-// Call вызывает метод path. body == nil — GET, иначе POST с телом JSON. Ответ 200 разбирается в out,
+// call вызывает метод path. body == nil — GET, иначе POST с телом JSON. Ответ 200 разбирается в out,
 // числа без потери точности (json.Number).
-func (c *Client) Call(ctx context.Context, path string, body, out any) error {
+func (c *Client) call(ctx context.Context, path string, body, out any) error {
 	method, reader := http.MethodGet, io.Reader(nil)
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -164,20 +193,4 @@ func detail(data []byte) string {
 		text = string([]rune(text)[:maxDetail]) + "…"
 	}
 	return text
-}
-
-// Info — ответ /version.
-type Info struct {
-	Service  string `json:"service"`
-	Version  string `json:"version"`
-	API      int    `json:"api"`
-	User     string `json:"user"`
-	SafeMode bool   `json:"safeMode"`
-}
-
-// Version спрашивает версию расширения и пользователя, под которым идёт работа.
-func (c *Client) Version(ctx context.Context) (Info, error) {
-	var info Info
-	err := c.Call(ctx, "version", nil, &info)
-	return info, err
 }

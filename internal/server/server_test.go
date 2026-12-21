@@ -185,6 +185,23 @@ func TestQueryParameters(t *testing.T) {
 	e.mustFail("query", map[string]any{"query": "ВЫБРАТЬ 1", "parameters": map[string]any{"А": map[string]any{"x": 1}}}, "type и value")
 }
 
+// Большие целые и дробные числа в параметрах доходят до базы без потери точности.
+func TestQueryParameterPrecision(t *testing.T) {
+	e := newEnv(t, false)
+	e.fake.set(`{"columns":[],"rows":[],"truncated":false,"limited":true}`, 200, 0)
+	e.mustCall("query", map[string]any{"query": "ВЫБРАТЬ 1", "parameters": map[string]any{
+		"Код": json.Number("12345678901234567890"), "Сумма": json.Number("0.1"), "Список": []any{json.Number("9007199254740993")},
+	}}, nil)
+	e.fake.mu.Lock()
+	body := e.fake.body
+	e.fake.mu.Unlock()
+	for _, want := range []string{`"Код":12345678901234567890`, `"Сумма":0.1`, `"Список":[9007199254740993]`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("нет %s в %s", want, body)
+		}
+	}
+}
+
 func TestQueryValues(t *testing.T) {
 	e := newEnv(t, false)
 	e.fake.set(`{"columns":["А","Б","В"],"rows":[[null,"",12345678901234567890]],"truncated":false,"limited":true}`, 200, 0)

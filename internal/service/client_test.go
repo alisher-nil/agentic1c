@@ -41,7 +41,7 @@ func TestCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out map[string]any
-	if err := c.Call(context.Background(), "query", map[string]any{"query": "ВЫБРАТЬ 1"}, &out); err != nil {
+	if err := c.call(context.Background(), "query", map[string]any{"query": "ВЫБРАТЬ 1"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if path != "/base/hs/agentic1c/query" || user != "Проверка" || pass != "учебный" || !strings.HasPrefix(ctype, "application/json") {
@@ -55,6 +55,54 @@ func TestCall(t *testing.T) {
 	}
 }
 
+// Методы протокола шлют свои пути и тела и разбирают ответы. Имена полей — как в модуле ag_Сервис.
+func TestProtocol(t *testing.T) {
+	var path, body string
+	reply := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		path, body = r.URL.Path, string(b)
+		io.WriteString(w, reply)
+	}))
+	defer srv.Close()
+	c, _ := New(srv.URL, "u", "p")
+	ctx := context.Background()
+
+	reply = `{"columns":["А"],"rows":[[1]],"truncated":true,"limited":true,"duration_ms":7}`
+	q, err := c.Query(ctx, QueryRequest{Query: "ВЫБРАТЬ 1", Limit: 5, Parameters: map[string]any{"П": json.Number("12345678901234567890")}})
+	if err != nil || path != "/query" || body != `{"query":"ВЫБРАТЬ 1","limit":5,"parameters":{"П":12345678901234567890}}` {
+		t.Fatalf("query: %s %s %v", path, body, err)
+	}
+	if len(q.Rows) != 1 || q.Rows[0][0] != json.Number("1") || !q.Truncated || !q.Limited || q.DurationMs != 7 {
+		t.Fatalf("query: %+v", q)
+	}
+
+	reply = `{"success":true,"type":"Число","result":2,"rolledBack":true,"unfinishedTransaction":true,"messages":["м"],"duration_ms":3}`
+	ev, err := c.Eval(ctx, EvalRequest{Expression: "1+1"})
+	if err != nil || path != "/code" || body != `{"expression":"1+1","commit":false}` {
+		t.Fatalf("eval: %s %s %v", path, body, err)
+	}
+	if !ev.Success || ev.Type != "Число" || ev.Result != json.Number("2") || !ev.RolledBack || !ev.UnfinishedTransaction || ev.Messages[0] != "м" || ev.DurationMs != 3 {
+		t.Fatalf("eval: %+v", ev)
+	}
+	if _, err := c.Eval(ctx, EvalRequest{Code: "А = 1", Commit: true}); err != nil || body != `{"code":"А = 1","commit":true}` {
+		t.Fatalf("eval commit: %s %v", body, err)
+	}
+
+	reply = `{"valid":false,"error":"ошибка"}`
+	if r, err := c.CheckQuery(ctx, "ВЫБРАТЬ"); err != nil || path != "/check-query" || body != `{"query":"ВЫБРАТЬ"}` || r.Valid || r.Error != "ошибка" {
+		t.Fatalf("check-query: %s %s %+v %v", path, body, r, err)
+	}
+	if r, err := c.CheckCode(ctx, "А ="); err != nil || path != "/check-code" || body != `{"code":"А ="}` || r.Valid {
+		t.Fatalf("check-code: %s %s %+v %v", path, body, r, err)
+	}
+
+	reply = `{"service":"agentic1c","version":"0.1.0","api":1,"user":"Проверка","safeMode":true}`
+	if v, err := c.Version(ctx); err != nil || path != "/version" || body != "" || v.API != 1 || !v.SafeMode || v.User != "Проверка" {
+		t.Fatalf("version: %s %+v %v", path, v, err)
+	}
+}
+
 func TestErrors(t *testing.T) {
 	status, reply := 200, ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,19 +112,23 @@ func TestErrors(t *testing.T) {
 	defer srv.Close()
 	c, _ := New(srv.URL, "u", "p")
 
-	for code, want := range map[int]string{401: "agentic1c login", 403: "ag_ЧтениеДанных", 404: "Agentic1C не загружено"} {
+	for code, want := range map[int]error{401: ErrUnauthorized, 403: ErrForbidden, 404: ErrNotFound} {
 		status, reply = code, "x"
-		err := c.Call(context.Background(), "version", nil, nil)
-		if err == nil || !strings.Contains(err.Error(), want) {
+		_, err := c.Version(context.Background())
+		if !errors.Is(err, want) || errors.Is(err, ErrTimeout) {
 			t.Errorf("%d: %v", code, err)
 		}
 	}
+	status, reply = 400, "x"
+	if _, err := c.Version(context.Background()); errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrNotFound) {
+		t.Errorf("400 опознан как известный ответ: %v", err)
+	}
 	status, reply = 400, `{"error":"Поле \"Ъ\" не найдено"}`
-	if err := c.Call(context.Background(), "query", map[string]any{}, nil); err == nil || err.Error() != `сервис ответил 400: Поле "Ъ" не найдено` {
+	if err := c.call(context.Background(), "query", map[string]any{}, nil); err == nil || err.Error() != `сервис ответил 400: Поле "Ъ" не найдено` {
 		t.Errorf("ошибка расширения: %v", err)
 	}
 	status, reply = 500, "Ошибка сервера\n"
-	if err := c.Call(context.Background(), "query", map[string]any{}, nil); err == nil || err.Error() != "сервис ответил 500: Ошибка сервера" {
+	if err := c.call(context.Background(), "query", map[string]any{}, nil); err == nil || err.Error() != "сервис ответил 500: Ошибка сервера" {
 		t.Errorf("ошибка платформы: %v", err)
 	}
 }
@@ -89,7 +141,7 @@ func TestTimeout(t *testing.T) {
 	c, _ := New(srv.URL, "u", "p")
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if err := c.Call(ctx, "version", nil, nil); !errors.Is(err, ErrTimeout) {
+	if err := c.call(ctx, "version", nil, nil); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("ожидался тайм-аут: %v", err)
 	}
 }
@@ -102,7 +154,7 @@ func TestCanceled(t *testing.T) {
 	c, _ := New(srv.URL, "u", "p")
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(100*time.Millisecond, cancel)
-	err := c.Call(ctx, "version", nil, nil)
+	err := c.call(ctx, "version", nil, nil)
 	if !errors.Is(err, ErrCanceled) || !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "нет связи") {
 		t.Fatalf("ожидалась отмена: %v", err)
 	}
@@ -119,7 +171,7 @@ func TestTooLarge(t *testing.T) {
 	}))
 	defer srv.Close()
 	c, _ := New(srv.URL, "u", "p")
-	if err := c.Call(context.Background(), "version", nil, nil); !errors.Is(err, ErrTooLarge) {
+	if err := c.call(context.Background(), "version", nil, nil); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("ожидалась ошибка размера: %v", err)
 	}
 }
@@ -131,7 +183,7 @@ func TestNoRedirect(t *testing.T) {
 	defer srv.Close()
 	c, _ := New(srv.URL, "u", "p")
 	var herr *HTTPError
-	if err := c.Call(context.Background(), "version", nil, nil); !errors.As(err, &herr) || herr.Status != http.StatusFound {
+	if err := c.call(context.Background(), "version", nil, nil); !errors.As(err, &herr) || herr.Status != http.StatusFound {
 		t.Fatalf("перенаправление выполнено: %v", err)
 	}
 }

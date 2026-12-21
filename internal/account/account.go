@@ -79,8 +79,7 @@ func PromptAndSave(ctx context.Context, st store.Store, base, url, user string) 
 			return service.Info{}, err
 		}
 		info, err := Save(ctx, st, base, url, cred.User, cred.Password)
-		var herr *service.HTTPError
-		if errors.As(err, &herr) && herr.Status == 401 {
+		if errors.Is(err, service.ErrUnauthorized) {
 			// Неверный пароль — спросить ещё раз, сохранив введённое имя.
 			user = cred.User
 			message = "Сервис не принял имя или пароль. Попробуйте ещё раз."
