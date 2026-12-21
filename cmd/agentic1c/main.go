@@ -185,6 +185,10 @@ func login(args []string) error {
 	return nil
 }
 
+// checkTimeout — сколько check ждёт ответа базы. Больше, чем bases у агента: первый вызов после
+// перезапуска 1С бывает долгим, а человек в терминале готов подождать.
+const checkTimeout = 60 * time.Second
+
 func check(args []string) error {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	base, err := splitBase(fs, args)
@@ -195,23 +199,14 @@ func check(args []string) error {
 	if err != nil {
 		return err
 	}
-	conn, err := st.Load(base)
-	if err != nil {
-		return err
+	status := newApp(st).Status(context.Background(), base, checkTimeout)
+	if status.Err != nil {
+		return status.Err
 	}
-	client, err := service.New(conn.URL, conn.User, conn.Password)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	info, err := client.Version(ctx)
-	if err != nil {
-		return err
-	}
+	info := status.Info
 	fmt.Printf("Адрес:        %s\nПользователь: %s\nРасширение:   %s %s (протокол %d)\nПрограмма:    %s (протокол %d)\nБезопасный режим расширения: %v\n",
-		conn.URL, info.User, info.Service, info.Version, info.API, version.Version, version.API, info.SafeMode)
-	if info.API != version.API {
+		status.URL, status.User, info.Service, info.Version, info.API, version.Version, version.API, info.SafeMode)
+	if !status.Compatible {
 		return errors.New("протоколы не совпадают: обновите расширение или программу")
 	}
 	return nil
