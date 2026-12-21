@@ -78,6 +78,8 @@ func errorKind(err error) string {
 		return "not_found"
 	case errors.Is(err, service.ErrNotLocal):
 		return "not_local"
+	case errors.Is(err, service.ErrBadPort):
+		return "bad_port"
 	case errors.Is(err, service.ErrTooLarge):
 		return "too_large"
 	}

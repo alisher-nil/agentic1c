@@ -37,6 +37,7 @@ const instructions = `Инструменты работают с базой 1С 
 - Личные данные скрыты метками «Вид#…»: одинаковые значения — одинаковые метки.
 - Нет ответа вовремя — не повторять: запрос или код может продолжать работать на сервере.
 - Нет подключения — login: пользователь вводит пароль в окне Windows, агент его не видит. Пароль у пользователя не спрашивать.
+- Пользователь назвал порт веб-сервера — login с port: подключение перенастроится на этот порт.
 - Сервис не найден (404) — база не опубликована на веб-сервере или расширение не загружено: это готовит пользователь сам, по README плагина («Подготовка базы»).`
 
 // New создаёт сервер с инструментами.
@@ -92,7 +93,8 @@ func New(opts Options) *mcp.Server {
 		Name:  "login",
 		Title: "Вход в базу 1С",
 		Description: "Открывает пользователю окно Windows для ввода имени и пароля 1С и сохраняет подключение. " +
-			"Пароль не проходит через агента. Нужен один раз на базу и при смене пароля.",
+			"Пароль не проходит через агента. Нужен один раз на базу, при смене пароля и чтобы сменить порт сервиса " +
+			"(port — если пользователь назвал порт). Окно показывает пользователю адрес, куда уйдёт пароль.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true, OpenWorldHint: new(false)},
 	}, h.login)
 	return s
@@ -161,6 +163,7 @@ func (h *handlers) bases(ctx context.Context, _ *mcp.CallToolRequest, _ BasesInp
 type LoginInput struct {
 	Base string `json:"base" jsonschema:"Имя подключения: латиница, цифры, _ и -. Обычно совпадает с именем базы в публикации."`
 	User string `json:"user,omitempty" jsonschema:"Имя пользователя 1С, которое подставить в окно."`
+	Port int    `json:"port,omitempty" jsonschema:"Порт веб-сервера на этом компьютере, если пользователь его назвал. Без него — порт прежнего подключения или 80. Хост и путь не меняются."`
 }
 
 type LoginOutput struct {
@@ -177,8 +180,8 @@ func (h *handlers) login(ctx context.Context, _ *mcp.CallToolRequest, in LoginIn
 	if h.opts.Prompter == nil {
 		return nil, out, fail(ctx, errNoPrompter, "")
 	}
-	// Адреса во входе нет: его задаёт только пользователь (agentic1c login --url), см. app.LoginRequest.
-	info, err := h.opts.App.Login(ctx, app.LoginRequest{Base: in.Base, User: in.User}, h.opts.Prompter)
+	// Адреса во входе нет, только порт: хост и путь задаёт пользователь (agentic1c login --url), см. app.LoginRequest.
+	info, err := h.opts.App.Login(ctx, app.LoginRequest{Base: in.Base, User: in.User, Port: in.Port}, h.opts.Prompter)
 	if err != nil {
 		return nil, out, fail(ctx, err, "")
 	}

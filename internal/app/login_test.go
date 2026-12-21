@@ -7,7 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"testing"
+
+	"github.com/alisher-nil/agentic1c/internal/store"
 
 	"github.com/alisher-nil/agentic1c/internal/store/storetest"
 )
@@ -107,6 +111,8 @@ func TestLoginRejects(t *testing.T) {
 	for _, req := range []LoginRequest{
 		{Base: "b", URL: "http://example.com/b"}, // пароль ушёл бы с компьютера
 		{Base: "../b", URL: srv.URL},             // путь в имени
+		{Base: "b", URL: srv.URL, Port: 8000},    // адрес и порт сразу
+		{Base: "b", Port: 70000},                 // порт вне диапазона
 	} {
 		p := &scripted{answers: []Credentials{{"Проверка", "учебный"}}}
 		if _, err := a.Login(ctx, req, p); err == nil {
@@ -118,5 +124,45 @@ func TestLoginRejects(t *testing.T) {
 	}
 	if names, _ := st.List(); len(names) != 0 {
 		t.Fatalf("сохранены %v", names)
+	}
+}
+
+// Порт меняет только порт прежнего адреса; пароль спрашивается с новым и прежним адресом на виду.
+func TestLoginPort(t *testing.T) {
+	srv := loginService(t)
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+	st := storetest.New()
+	a := New(Options{Store: st})
+	ctx := context.Background()
+
+	oldURL := "http://127.0.0.1:1/b/hs/agentic1c"
+	st.Save(store.Connection{Base: "b", URL: oldURL, User: "Прежний", Password: "старый", MaskKey: bytes.Repeat([]byte{7}, 32)})
+	p := &scripted{answers: []Credentials{{"Проверка", "учебный"}}}
+	if _, err := a.Login(ctx, LoginRequest{Base: "b", Port: port}, p); err != nil {
+		t.Fatal(err)
+	}
+	newURL := srv.URL + "/b/hs/agentic1c"
+	if len(p.asked) != 1 || p.asked[0].URL != newURL || p.asked[0].PrevURL != oldURL || p.asked[0].User != "Прежний" {
+		t.Fatalf("спрошено %+v", p.asked)
+	}
+	conn, _ := st.Load("b")
+	if conn.URL != newURL || conn.Password != "учебный" || conn.MaskKey[0] != 7 {
+		t.Fatalf("сохранено %+v", conn)
+	}
+
+	// Тот же адрес — не смена: прежний адрес не показывается.
+	p = &scripted{answers: []Credentials{{"Проверка", "учебный"}}}
+	if _, err := a.Login(ctx, LoginRequest{Base: "b", Port: port}, p); err != nil || p.asked[0].PrevURL != "" {
+		t.Fatalf("спрошено %+v %v", p.asked, err)
+	}
+
+	// Новое подключение: адрес по умолчанию на этом порту.
+	p = &scripted{}
+	if _, err := a.Login(ctx, LoginRequest{Base: "c", Port: 8000}, p); !errors.Is(err, errClosed) {
+		t.Fatal(err)
+	}
+	if p.asked[0].URL != "http://localhost:8000/c/hs/agentic1c" || p.asked[0].PrevURL != "" {
+		t.Fatalf("спрошено %+v", p.asked)
 	}
 }

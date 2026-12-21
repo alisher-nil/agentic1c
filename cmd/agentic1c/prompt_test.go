@@ -46,3 +46,15 @@ func TestConsolePrompter(t *testing.T) {
 		t.Errorf("повтор из канала: %v", err)
 	}
 }
+
+// В окне виден адрес, куда уйдёт пароль, а при смене — и прежний.
+func TestPromptMessage(t *testing.T) {
+	r := app.PromptRequest{Base: "b", URL: "http://localhost:8000/b/hs/agentic1c"}
+	if m := promptMessage(r); !strings.Contains(m, r.URL) || strings.Contains(m, "прежний") {
+		t.Errorf("%q", m)
+	}
+	r.PrevURL, r.Retry = "http://localhost/b/hs/agentic1c", true
+	if m := promptMessage(r); !strings.Contains(m, r.URL) || !strings.Contains(m, "прежний: "+r.PrevURL) || !strings.Contains(m, "не принял") {
+		t.Errorf("%q", m)
+	}
+}

@@ -21,15 +21,23 @@ import (
 type windowPrompter struct{}
 
 func (windowPrompter) Prompt(_ context.Context, r app.PromptRequest) (app.Credentials, error) {
-	message := fmt.Sprintf("Пользователь 1С базы %s. Пароль сохранится зашифрованным и доступен только вам.", r.Base)
-	if r.Retry {
-		message = "Сервис не принял имя или пароль. Попробуйте ещё раз."
-	}
-	c, err := credprompt.Prompt("agentic1c: вход в базу "+r.Base, message, r.User)
+	c, err := credprompt.Prompt("agentic1c: вход в базу "+r.Base, promptMessage(r), r.User)
 	if err != nil {
 		return app.Credentials{}, err
 	}
 	return app.Credentials{User: c.User, Password: c.Password}, nil
+}
+
+// promptMessage — текст окна входа. Адрес, куда уйдёт пароль, виден всегда: его мог предложить агент.
+func promptMessage(r app.PromptRequest) string {
+	message := fmt.Sprintf("Пользователь 1С базы %s. Пароль будет отправлен на %s и сохранится зашифрованным, доступен только вам.", r.Base, r.URL)
+	if r.Retry {
+		message = fmt.Sprintf("Сервис %s не принял имя или пароль. Попробуйте ещё раз.", r.URL)
+	}
+	if r.PrevURL != "" {
+		message += fmt.Sprintf(" Адрес подключения меняется, прежний: %s.", r.PrevURL)
+	}
+	return message
 }
 
 // consolePrompter спрашивает имя и пароль в терминале (agentic1c login --console).
@@ -55,6 +63,11 @@ func (p *consolePrompter) Prompt(_ context.Context, r app.PromptRequest) (app.Cr
 			return app.Credentials{}, service.ErrUnauthorized
 		}
 		fmt.Fprintln(p.out, "Сервис не принял имя или пароль. Попробуйте ещё раз.")
+	} else {
+		fmt.Fprintf(p.out, "Сервис: %s\n", r.URL)
+		if r.PrevURL != "" {
+			fmt.Fprintf(p.out, "Адрес подключения меняется, прежний: %s\n", r.PrevURL)
+		}
 	}
 	user := r.User
 	if p.askUser || user == "" {

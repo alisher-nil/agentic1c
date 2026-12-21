@@ -25,6 +25,23 @@ func TestAssertLocal(t *testing.T) {
 	}
 }
 
+func TestWithPort(t *testing.T) {
+	for raw, want := range map[string]string{
+		"http://localhost/b/hs/agentic1c":      "http://localhost:8000/b/hs/agentic1c",
+		"http://127.0.0.1:8080/b/hs/agentic1c": "http://127.0.0.1:8000/b/hs/agentic1c",
+		"https://[::1]/b":                      "https://[::1]:8000/b",
+	} {
+		if got, err := WithPort(raw, 8000); err != nil || got != want {
+			t.Errorf("%s: %q %v", raw, got, err)
+		}
+	}
+	for _, port := range []int{-1, 0, 65536} {
+		if _, err := WithPort("http://localhost/b", port); !errors.Is(err, ErrBadPort) {
+			t.Errorf("порт %d принят: %v", port, err)
+		}
+	}
+}
+
 func TestCall(t *testing.T) {
 	var path, body, user, pass, ctype string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
