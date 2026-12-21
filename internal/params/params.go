@@ -2,10 +2,27 @@
 package params
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 )
+
+// Values — параметры запроса из аргументов инструмента. Числа разбираются как json.Number:
+// разбор в float64 исказил бы целые больше 2^53 (коды, номера) и дробные суммы.
+type Values map[string]any
+
+// UnmarshalJSON разбирает объект параметров, сохраняя числа без потери точности.
+func (v *Values) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return err
+	}
+	*v = m
+	return nil
+}
 
 // Normalize проверяет параметры. Допустимы строка, число, булево, null, массив и структура {type, value}:
 // дата — {"type": "Дата", "value": "2025-01-31T00:00:00"}, ссылка — как пришла в ответе (text отбрасывается).

@@ -160,18 +160,32 @@ func (h *handlers) timeout(sec int) time.Duration {
 	return h.opts.Timeout
 }
 
-// call вызывает метод и переводит ошибку в понятный текст без личных данных.
-func (s *session) call(ctx context.Context, timeout time.Duration, path string, body, out any, onTimeout string) error {
+// call вызывает метод сервиса с таймаутом и переводит ошибку в понятный агенту текст без личных данных.
+func call[T any](ctx context.Context, s *session, timeout time.Duration, onTimeout string,
+	method func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	err := s.client.Call(ctx, path, body, out)
+	r, err := method(ctx)
 	if errors.Is(err, service.ErrTimeout) {
-		return fmt.Errorf("ответа нет %d с. %s", int(timeout.Seconds()), onTimeout)
+		return r, fmt.Errorf("ответа нет %d с. %s", int(timeout.Seconds()), onTimeout)
 	}
 	if err != nil {
-		return errors.New(s.mask.Text(err.Error()))
+		return r, errors.New(s.mask.Text(explain(err)))
 	}
-	return nil
+	return r, nil
+}
+
+// explain добавляет к ошибке сервиса, что делать агенту.
+func explain(err error) string {
+	switch {
+	case errors.Is(err, service.ErrUnauthorized):
+		return err.Error() + ": вход заново — login (пользователь вводит пароль в окне) или agentic1c login в его терминале"
+	case errors.Is(err, service.ErrForbidden):
+		return err.Error() + ": пользователю 1С не назначена роль ag_ЧтениеДанных или ag_ВыполнениеКода — сказать пользователю"
+	case errors.Is(err, service.ErrNotFound):
+		return err.Error() + ": база не опубликована (publish) или расширение Agentic1C не загружено"
+	}
+	return err.Error()
 }
 
 const (
@@ -211,7 +225,7 @@ func (h *handlers) bases(ctx context.Context, _ *mcp.CallToolRequest, _ BasesInp
 		if err == nil {
 			info.URL, info.User = s.conn.URL, s.conn.User
 			var v service.Info
-			err = s.call(ctx, 15*time.Second, "version", nil, &v, "")
+			v, err = call(ctx, s, 15*time.Second, "", s.client.Version)
 			info.Extension, info.API, info.SafeMode = v.Version, v.API, v.SafeMode
 			info.Compatible = err == nil && v.API == version.API
 			if err == nil && v.User != "" {
@@ -279,11 +293,11 @@ func (h *handlers) publish(_ context.Context, _ *mcp.CallToolRequest, in Publish
 // --- query ---
 
 type QueryInput struct {
-	Base       string         `json:"base,omitempty" jsonschema:"Имя подключения. Можно не указывать, если подключение одно."`
-	Query      string         `json:"query" jsonschema:"Текст запроса на языке запросов 1С. В пакете возвращается результат последнего запроса."`
-	Parameters map[string]any `json:"parameters,omitempty" jsonschema:"Параметры запроса: строка, число, булево, массив или структура {type, value}. Дата: {\"type\":\"Дата\",\"value\":\"2025-01-31T00:00:00\"}. Ссылка: как пришла в ответе."`
-	Limit      int            `json:"limit,omitempty" jsonschema:"Наибольшее число строк, от 1 до 1000, по умолчанию 100."`
-	TimeoutSec int            `json:"timeoutSec,omitempty" jsonschema:"Сколько секунд ждать ответа, по умолчанию 120."`
+	Base       string        `json:"base,omitempty" jsonschema:"Имя подключения. Можно не указывать, если подключение одно."`
+	Query      string        `json:"query" jsonschema:"Текст запроса на языке запросов 1С. В пакете возвращается результат последнего запроса."`
+	Parameters params.Values `json:"parameters,omitempty" jsonschema:"Параметры запроса: строка, число, булево, массив или структура {type, value}. Дата: {\"type\":\"Дата\",\"value\":\"2025-01-31T00:00:00\"}. Ссылка: как пришла в ответе."`
+	Limit      int           `json:"limit,omitempty" jsonschema:"Наибольшее число строк, от 1 до 1000, по умолчанию 100."`
+	TimeoutSec int           `json:"timeoutSec,omitempty" jsonschema:"Сколько секунд ждать ответа, по умолчанию 120."`
 }
 
 type QueryOutput struct {
@@ -294,14 +308,6 @@ type QueryOutput struct {
 	Masked     bool     `json:"masked" jsonschema:"Личные данные скрыты метками."`
 	DurationMs int64    `json:"durationMs"`
 	Note       string   `json:"note,omitempty"`
-}
-
-type queryAnswer struct {
-	Columns    []string `json:"columns"`
-	Rows       [][]any  `json:"rows"`
-	Truncated  bool     `json:"truncated"`
-	Limited    bool     `json:"limited"`
-	DurationMs int64    `json:"duration_ms"`
 }
 
 func (h *handlers) query(ctx context.Context, _ *mcp.CallToolRequest, in QueryInput) (*mcp.CallToolResult, QueryOutput, error) {
@@ -324,9 +330,10 @@ func (h *handlers) query(ctx context.Context, _ *mcp.CallToolRequest, in QueryIn
 	if err != nil {
 		return nil, out, err
 	}
-	var a queryAnswer
-	body := map[string]any{"query": in.Query, "limit": limit, "parameters": values}
-	if err := s.call(ctx, h.timeout(in.TimeoutSec), "query", body, &a, queryTimeoutHint); err != nil {
+	a, err := call(ctx, s, h.timeout(in.TimeoutSec), queryTimeoutHint, func(ctx context.Context) (service.QueryResult, error) {
+		return s.client.Query(ctx, service.QueryRequest{Query: in.Query, Limit: limit, Parameters: values})
+	})
+	if err != nil {
 		return nil, out, err
 	}
 
@@ -402,27 +409,27 @@ type CheckOutput struct {
 	Error string `json:"error,omitempty"`
 }
 
-type checkAnswer struct {
-	Valid bool   `json:"valid"`
-	Error string `json:"error"`
-}
-
 func (h *handlers) checkQuery(ctx context.Context, _ *mcp.CallToolRequest, in CheckQueryInput) (*mcp.CallToolResult, CheckOutput, error) {
-	return h.check(ctx, in.Base, "check-query", map[string]any{"query": in.Query})
+	return h.check(ctx, in.Base, (*service.Client).CheckQuery, in.Query)
 }
 
 func (h *handlers) checkCode(ctx context.Context, _ *mcp.CallToolRequest, in CheckCodeInput) (*mcp.CallToolResult, CheckOutput, error) {
-	return h.check(ctx, in.Base, "check-code", map[string]any{"code": in.Code})
+	return h.check(ctx, in.Base, (*service.Client).CheckCode, in.Code)
 }
 
-func (h *handlers) check(ctx context.Context, base, path string, body map[string]any) (*mcp.CallToolResult, CheckOutput, error) {
+// checkMethod — метод проверки клиента: (*service.Client).CheckQuery или CheckCode.
+type checkMethod func(*service.Client, context.Context, string) (service.CheckResult, error)
+
+func (h *handlers) check(ctx context.Context, base string, method checkMethod, text string) (*mcp.CallToolResult, CheckOutput, error) {
 	var out CheckOutput
 	s, err := h.open(base)
 	if err != nil {
 		return nil, out, err
 	}
-	var a checkAnswer
-	if err := s.call(ctx, h.opts.Timeout, path, body, &a, ""); err != nil {
+	a, err := call(ctx, s, h.opts.Timeout, "", func(ctx context.Context) (service.CheckResult, error) {
+		return method(s.client, ctx, text)
+	})
+	if err != nil {
 		return nil, out, err
 	}
 	return nil, CheckOutput{Valid: a.Valid, Error: s.mask.Text(a.Error)}, nil
@@ -450,18 +457,6 @@ type EvalOutput struct {
 	Warnings   []string `json:"warnings,omitempty"`
 }
 
-type codeAnswer struct {
-	Success               bool     `json:"success"`
-	Type                  string   `json:"type"`
-	Result                any      `json:"result"`
-	Context               any      `json:"context"`
-	Error                 string   `json:"error"`
-	RolledBack            bool     `json:"rolledBack"`
-	UnfinishedTransaction bool     `json:"unfinishedTransaction"`
-	Messages              []string `json:"messages"`
-	DurationMs            int64    `json:"duration_ms"`
-}
-
 func (h *handlers) eval(ctx context.Context, _ *mcp.CallToolRequest, in EvalInput) (*mcp.CallToolResult, EvalOutput, error) {
 	return h.run(ctx, in, false)
 }
@@ -480,14 +475,16 @@ func (h *handlers) run(ctx context.Context, in EvalInput, commit bool) (*mcp.Cal
 	if err != nil {
 		return nil, out, err
 	}
-	body := map[string]any{"commit": commit}
+	req := service.EvalRequest{Commit: commit}
 	if hasExpr {
-		body["expression"] = in.Expression
+		req.Expression = in.Expression
 	} else {
-		body["code"] = in.Code
+		req.Code = in.Code
 	}
-	var a codeAnswer
-	if err := s.call(ctx, h.timeout(in.TimeoutSec), "code", body, &a, codeTimeoutHint); err != nil {
+	a, err := call(ctx, s, h.timeout(in.TimeoutSec), codeTimeoutHint, func(ctx context.Context) (service.EvalResult, error) {
+		return s.client.Eval(ctx, req)
+	})
+	if err != nil {
 		return nil, out, err
 	}
 
