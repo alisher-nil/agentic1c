@@ -140,7 +140,7 @@ func TestTools(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 	}
-	if strings.Join(names, ",") != "bases,check_code,check_query,eval,eval_commit,login,publish,query" {
+	if strings.Join(names, ",") != "bases,check_code,check_query,eval,eval_commit,login,query" {
 		t.Fatalf("инструменты: %v", names)
 	}
 }
@@ -342,7 +342,7 @@ func TestCheckCode(t *testing.T) {
 func TestFailures(t *testing.T) {
 	e := newEnv(t, false)
 	q := map[string]any{"query": "ВЫБРАТЬ 1"}
-	for code, pattern := range map[int]string{401: "agentic1c login", 403: "роль", 404: "не загружено"} {
+	for code, pattern := range map[int]string{401: "agentic1c login", 403: "роль", 404: "не загружено.*Подготовка базы"} {
 		e.fake.set("x", code, 0)
 		e.mustFail("query", q, pattern)
 	}
@@ -374,7 +374,7 @@ func (fixedUser) Prompt(_ context.Context, r app.PromptRequest) (app.Credentials
 	return app.Credentials{User: "Claude", Password: "учебный"}, nil
 }
 
-func TestLoginAndPublish(t *testing.T) {
+func TestLogin(t *testing.T) {
 	f := &fake1C{status: 200, reply: `{"service":"agentic1c","version":"0.1.0","api":1,"user":"Claude"}`}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
@@ -384,11 +384,7 @@ func TestLoginAndPublish(t *testing.T) {
 		st.Save(store.Connection{Base: base, URL: srv.URL + "/" + base + "/hs/agentic1c", User: "Прежний", Password: "старый"})
 	}
 
-	var gotPublish app.PublishRequest
-	a := app.New(app.Options{Store: st, Publish: func(r app.PublishRequest) (string, error) {
-		gotPublish = r
-		return "Публикация mock работает.", nil
-	}})
+	a := app.New(app.Options{Store: st})
 	ctx := context.Background()
 	ct, sTransport := mcp.NewInMemoryTransports()
 	ss, _ := New(Options{App: a, Prompter: fixedUser{}}).Connect(ctx, sTransport, nil)
@@ -418,16 +414,6 @@ func TestLoginAndPublish(t *testing.T) {
 	if conn, _ := st.Load("other"); conn.Password != "старый" {
 		t.Fatal("сохранён неверный пароль")
 	}
-
-	var pub PublishOutput
-	e.mustCall("publish", map[string]any{"base": "mock", "remove": true}, &pub)
-	if pub.Message == "" || gotPublish.Base != "mock" || !gotPublish.Remove {
-		t.Fatalf("%+v %+v", pub, gotPublish)
-	}
-	e.mustFail("publish", map[string]any{"base": "../x"}, "недопустимое имя")
-	// Каталог Apache из вызова не принимается: из него запускается httpd.exe от администратора.
-	// В app.PublishRequest такого поля нет, а схема инструмента отвергает лишнее свойство.
-	e.mustFail("publish", map[string]any{"base": "mock", "apacheRoot": `C:\tmp\a`}, "apacheRoot")
 }
 
 func TestOutputLimit(t *testing.T) {
@@ -494,7 +480,6 @@ func TestHints(t *testing.T) {
 	e := connect(t, Options{App: app.New(app.Options{Store: storetest.New()})})
 	e.mustFail("query", map[string]any{"query": "ВЫБРАТЬ 1"}, "нет ни одного подключения: вход — инструмент login.*agentic1c login <база>")
 	e.mustFail("login", map[string]any{"base": "b"}, "вход из агента недоступен.*agentic1c login")
-	e.mustFail("publish", map[string]any{"base": "b"}, "публикация недоступна")
 
 	var out BasesOutput
 	e.mustCall("bases", nil, &out)

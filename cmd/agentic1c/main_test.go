@@ -37,6 +37,9 @@ func TestExplain(t *testing.T) {
 	if got := explain(&service.HTTPError{Status: 403}); !strings.Contains(got, "ag_ЧтениеДанных") {
 		t.Errorf("403: %s", got)
 	}
+	if got := explain(&service.HTTPError{Status: 404}); !strings.Contains(got, "Подготовка базы") || strings.Contains(got, "publish") {
+		t.Errorf("404: %s", got)
+	}
 	if got := explain(&store.NotConfiguredError{Base: "b"}); got != "подключение b не настроено: выполните agentic1c login b" {
 		t.Errorf("не настроено: %s", got)
 	}

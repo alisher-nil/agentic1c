@@ -120,20 +120,3 @@ func TestLoginRejects(t *testing.T) {
 		t.Fatalf("сохранены %v", names)
 	}
 }
-
-func TestPublish(t *testing.T) {
-	var got PublishRequest
-	a := New(Options{Store: storetest.New(), Publish: func(r PublishRequest) (string, error) {
-		got = r
-		return "готово", nil
-	}})
-	if msg, err := a.Publish(PublishRequest{Base: "b", Remove: true}); err != nil || msg != "готово" || got.Base != "b" || !got.Remove {
-		t.Fatalf("%q %v %+v", msg, err, got)
-	}
-	if _, err := a.Publish(PublishRequest{Base: "../x"}); err == nil {
-		t.Fatal("принято имя с путём")
-	}
-	if _, err := New(Options{Store: storetest.New()}).Publish(PublishRequest{Base: "b"}); !errors.Is(err, ErrPublishUnavailable) {
-		t.Fatalf("без Publisher: %v", err)
-	}
-}

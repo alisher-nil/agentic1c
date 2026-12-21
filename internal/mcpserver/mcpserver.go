@@ -34,7 +34,7 @@ const instructions = `Инструменты работают с базой 1С 
 - Личные данные скрыты метками «Вид#…»: одинаковые значения — одинаковые метки.
 - Нет ответа вовремя — не повторять: запрос или код может продолжать работать на сервере.
 - Нет подключения — login: пользователь вводит пароль в окне Windows, агент его не видит. Пароль у пользователя не спрашивать.
-- Сервис не найден (404) — база не опубликована или расширение не загружено: publish публикует базу (пользователь подтверждает права администратора).`
+- Сервис не найден (404) — база не опубликована на веб-сервере или расширение не загружено: это готовит пользователь сам, по README плагина («Подготовка базы»).`
 
 // New создаёт сервер с инструментами.
 func New(opts Options) *mcp.Server {
@@ -89,13 +89,6 @@ func New(opts Options) *mcp.Server {
 			"Пароль не проходит через агента. Нужен один раз на базу и при смене пароля.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: true, OpenWorldHint: new(false)},
 	}, h.login)
-	mcp.AddTool(s, &mcp.Tool{
-		Name:  "publish",
-		Title: "Публикация базы 1С в Apache",
-		Description: "Публикует HTTP-сервисы расширений базы в Apache 2.4 (доступ только с этого компьютера) или снимает публикацию. " +
-			"Меняет настройки Apache и перезапускает службу; права администратора пользователь подтверждает в окне UAC.",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), OpenWorldHint: new(false)},
-	}, h.publish)
 	return s
 }
 
@@ -156,7 +149,7 @@ func (h *handlers) bases(ctx context.Context, _ *mcp.CallToolRequest, _ BasesInp
 	return nil, out, nil
 }
 
-// --- login, publish ---
+// --- login ---
 
 type LoginInput struct {
 	Base string `json:"base" jsonschema:"Имя подключения: латиница, цифры, _ и -. Обычно совпадает с именем базы в публикации."`
@@ -184,26 +177,6 @@ func (h *handlers) login(ctx context.Context, _ *mcp.CallToolRequest, in LoginIn
 	}
 	return nil, LoginOutput{Base: in.Base, User: info.User, Extension: info.Version, API: info.API,
 		Compatible: info.API == version.API, SafeMode: info.SafeMode}, nil
-}
-
-type PublishInput struct {
-	Base   string `json:"base" jsonschema:"Имя базы на сервере 1С; оно же станет адресом /<base>."`
-	Server string `json:"server,omitempty" jsonschema:"Сервер 1С, по умолчанию localhost."`
-	Remove bool   `json:"remove,omitempty" jsonschema:"Снять публикацию."`
-}
-
-type PublishOutput struct {
-	Message string `json:"message"`
-}
-
-func (h *handlers) publish(_ context.Context, _ *mcp.CallToolRequest, in PublishInput) (*mcp.CallToolResult, PublishOutput, error) {
-	// Каталога Apache в запросе нет: его задаёт только пользователь (agentic1c publish --apache-root),
-	// см. app.PublishRequest.
-	msg, err := h.opts.App.Publish(app.PublishRequest{Base: in.Base, Server: in.Server, Remove: in.Remove})
-	if err != nil {
-		return nil, PublishOutput{}, fail(err, "")
-	}
-	return nil, PublishOutput{Message: msg}, nil
 }
 
 // --- query ---

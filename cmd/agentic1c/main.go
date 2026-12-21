@@ -1,5 +1,5 @@
 // Команда agentic1c — сервер MCP для запросов к базе 1С и выполнения кода в ней,
-// а также настройка подключения и публикация базы.
+// а также настройка подключения к базе.
 package main
 
 import (
@@ -19,7 +19,6 @@ import (
 	"github.com/alisher-nil/agentic1c/internal/app"
 	"github.com/alisher-nil/agentic1c/internal/credprompt"
 	"github.com/alisher-nil/agentic1c/internal/mcpserver"
-	"github.com/alisher-nil/agentic1c/internal/publish"
 	"github.com/alisher-nil/agentic1c/internal/service"
 	"github.com/alisher-nil/agentic1c/internal/store"
 	"github.com/alisher-nil/agentic1c/internal/store/dpapi"
@@ -34,10 +33,6 @@ const usage = `agentic1c %s — запросы к базе 1С и выполне
                             сохранить имя и пароль пользователя 1С; спрашивает в окне Windows,
                             с --console — в терминале
   check <база>              проверить подключение и расширение Agentic1C
-  publish <база> [--apache-root КАТАЛОГ] [--server ИМЯ] [--platform-bin КАТАЛОГ]
-          [--service ИМЯ] [--no-restart] [--remove]
-                            опубликовать HTTP-сервисы расширений в Apache 2.4; права администратора
-                            запрашиваются через UAC
   version                   версия программы
 
 Подключения хранятся в %%USERPROFILE%%\.agentic1c (или в AGENTIC1C_HOME).
@@ -66,8 +61,6 @@ func run(args []string) int {
 		return report(login(rest))
 	case "check":
 		return report(check(rest))
-	case "publish":
-		return publishCmd(rest)
 	case "version", "--version", "-v":
 		fmt.Println(version.Version)
 		return 0
@@ -99,7 +92,7 @@ func explain(err error) string {
 	case errors.Is(err, service.ErrForbidden):
 		return err.Error() + ": назначьте пользователю 1С роли ag_ЧтениеДанных и ag_ВыполнениеКода"
 	case errors.Is(err, service.ErrNotFound):
-		return err.Error() + ": опубликуйте базу (agentic1c publish <база>) и загрузите расширение Agentic1C"
+		return err.Error() + ": база не опубликована на веб-сервере или расширение Agentic1C не загружено (README, «Подготовка базы»)"
 	}
 	return err.Error()
 }
@@ -132,14 +125,9 @@ func defaultStore() (*store.FileStore, error) {
 	return store.NewFileStore(dir, dpapi.New()), nil
 }
 
-// newApp — приложение над хранилищем; публикация — через UAC.
+// newApp — приложение над хранилищем.
 func newApp(st app.Store) *app.App {
-	return app.New(app.Options{Store: st, NoMask: os.Getenv("AGENTIC1C_NO_MASK") == "1", Publish: publishElevated})
-}
-
-// publishElevated публикует базу по запросу агента: каталог Apache — по службе, права — через UAC.
-func publishElevated(r app.PublishRequest) (string, error) {
-	return publish.RunElevated(publish.Options{Base: r.Base, Server: r.Server, Remove: r.Remove})
+	return app.New(app.Options{Store: st, NoMask: os.Getenv("AGENTIC1C_NO_MASK") == "1"})
 }
 
 func serve() error {
@@ -210,44 +198,4 @@ func check(args []string) error {
 		return errors.New("протоколы не совпадают: обновите расширение или программу")
 	}
 	return nil
-}
-
-// publishCmd публикует базу. Копия, запущенная через UAC, пишет итог в --result-file:
-// её окно скрыто, и родитель читает итог оттуда.
-func publishCmd(args []string) int {
-	fs := flag.NewFlagSet("publish", flag.ContinueOnError)
-	var o publish.Options
-	fs.StringVar(&o.ApacheRoot, "apache-root", "", "каталог Apache 2.4, по умолчанию — по службе")
-	fs.StringVar(&o.Server, "server", "localhost", "сервер 1С")
-	fs.StringVar(&o.PlatformBin, "platform-bin", "", "каталог bin платформы с wsap24.dll")
-	fs.StringVar(&o.ServiceName, "service", "Apache2.4", "служба Apache")
-	fs.BoolVar(&o.NoRestart, "no-restart", false, "записать и проверить настройки, службу не трогать")
-	fs.BoolVar(&o.Remove, "remove", false, "снять публикацию")
-	resultFile := fs.String("result-file", "", "куда записать итог (для копии, запущенной через UAC)")
-	base, err := splitBase(fs, args)
-	if err != nil {
-		return report(err)
-	}
-	o.Base = base
-
-	if *resultFile != "" {
-		msg, err := publish.Run(o)
-		if err != nil {
-			msg = err.Error()
-		}
-		if werr := os.WriteFile(*resultFile, []byte(msg), 0o600); werr != nil {
-			// Родитель не узнает итог: пусть хотя бы код выхода скажет, что что-то не так.
-			fmt.Fprintln(os.Stderr, "итог публикации не записан:", werr)
-			if err == nil {
-				return 1
-			}
-		}
-		return report(err)
-	}
-	msg, err := publish.RunElevated(o)
-	if err != nil {
-		return report(err)
-	}
-	fmt.Println(msg)
-	return 0
 }

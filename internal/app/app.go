@@ -1,4 +1,4 @@
-// Package app — сценарии работы с базами 1С: выбор подключения, запросы, код, проверка связи, вход, публикация.
+// Package app — сценарии работы с базами 1С: выбор подключения, запросы, код, проверка связи, вход.
 //
 // Пакет не знает ни про MCP, ни про Windows: их подключает вызывающий. Ошибки он отдаёт типизированными
 // и без личных данных, а что с ними делать, подсказывает верхний слой — агенту и человеку по-разному.
@@ -38,8 +38,6 @@ type Options struct {
 	NoMask bool
 	// Timeout — ожидание ответа базы по умолчанию; ноль — DefaultTimeout.
 	Timeout time.Duration
-	// Publish публикует базу; nil — публикация недоступна.
-	Publish Publisher
 }
 
 // App выполняет сценарии над подключениями из хранилища.
@@ -47,7 +45,6 @@ type App struct {
 	store   Store
 	noMask  bool
 	timeout time.Duration
-	publish Publisher
 }
 
 // New создаёт приложение.
@@ -55,7 +52,7 @@ func New(o Options) *App {
 	if o.Timeout <= 0 {
 		o.Timeout = DefaultTimeout
 	}
-	return &App{store: o.Store, noMask: o.NoMask, timeout: o.Timeout, publish: o.Publish}
+	return &App{store: o.Store, noMask: o.NoMask, timeout: o.Timeout}
 }
 
 // Connections возвращает имена сохранённых подключений по алфавиту.
