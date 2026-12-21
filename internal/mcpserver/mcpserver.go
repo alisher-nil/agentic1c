@@ -1,5 +1,5 @@
-// Package server — сервер MCP: инструменты для запросов к базе 1С и выполнения кода в ней.
-package server
+// Package mcpserver — сервер MCP: инструменты для запросов к базе 1С и выполнения кода в ней.
+package mcpserver
 
 import (
 	"context"

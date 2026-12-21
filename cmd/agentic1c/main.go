@@ -18,8 +18,8 @@ import (
 
 	"github.com/alisher-nil/agentic1c/internal/app"
 	"github.com/alisher-nil/agentic1c/internal/credprompt"
+	"github.com/alisher-nil/agentic1c/internal/mcpserver"
 	"github.com/alisher-nil/agentic1c/internal/publish"
-	"github.com/alisher-nil/agentic1c/internal/server"
 	"github.com/alisher-nil/agentic1c/internal/service"
 	"github.com/alisher-nil/agentic1c/internal/store"
 	"github.com/alisher-nil/agentic1c/internal/store/dpapi"
@@ -149,11 +149,11 @@ func serve() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	opts := server.Options{Store: st, NoMask: os.Getenv("AGENTIC1C_NO_MASK") == "1", App: newApp(st)}
+	opts := mcpserver.Options{Store: st, NoMask: os.Getenv("AGENTIC1C_NO_MASK") == "1", App: newApp(st)}
 	if credprompt.Supported() {
 		opts.Prompter = windowPrompter{}
 	}
-	return server.New(opts).Run(ctx, &mcp.StdioTransport{})
+	return mcpserver.New(opts).Run(ctx, &mcp.StdioTransport{})
 }
 
 func login(args []string) error {

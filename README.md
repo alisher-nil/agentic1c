@@ -71,7 +71,7 @@ go build -ldflags "-X github.com/alisher-nil/agentic1c/internal/version.Version=
 Проверка на настоящей базе (нужно сохранённое подключение):
 
 ```
-AGENTIC1C_TEST_BASE=<база> go test ./internal/server -run Integration -v
+AGENTIC1C_TEST_BASE=<база> go test ./internal/mcpserver -run Integration -v
 ```
 
 Плагин с локальной сборкой вместо скачанной: `AGENTIC1C_EXE=<путь к agentic1c.exe>`.

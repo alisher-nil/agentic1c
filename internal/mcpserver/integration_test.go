@@ -1,4 +1,4 @@
-package server
+package mcpserver
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 
 // Проверка на настоящей базе. Запускается, только если задано имя подключения:
 //
-//	$env:AGENTIC1C_TEST_BASE = 'kelun_dev'; go test ./internal/server -run Integration -v
+//	$env:AGENTIC1C_TEST_BASE = 'kelun_dev'; go test ./internal/mcpserver -run Integration -v
 //
 // Данных в базе не оставляет: запись проверяется на новом элементе справочника Валюты, который откатывается.
 func TestIntegration(t *testing.T) {
