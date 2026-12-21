@@ -102,8 +102,9 @@ type handlers struct {
 	opts Options
 }
 
-// fail переводит ошибку сценария в текст для агента.
-func fail(err error, onTimeout string) error {
+// fail переводит ошибку сценария в текст для агента и отмечает её вид для журнала вызовов.
+func fail(ctx context.Context, err error, onTimeout string) error {
+	noteError(ctx, err)
 	return errors.New(explain(err, onTimeout))
 }
 
@@ -139,7 +140,7 @@ func (h *handlers) bases(ctx context.Context, _ *mcp.CallToolRequest, _ BasesInp
 	out := BasesOutput{Program: version.Version, Bases: []BaseInfo{}}
 	statuses, err := h.opts.App.Bases(ctx)
 	if err != nil {
-		return nil, out, fail(err, "")
+		return nil, out, fail(ctx, err, "")
 	}
 	for _, st := range statuses {
 		info := BaseInfo{Name: st.Name, URL: st.URL, User: st.User, Extension: st.Info.Version, API: st.Info.API,
@@ -174,12 +175,12 @@ type LoginOutput struct {
 func (h *handlers) login(ctx context.Context, _ *mcp.CallToolRequest, in LoginInput) (*mcp.CallToolResult, LoginOutput, error) {
 	var out LoginOutput
 	if h.opts.Prompter == nil {
-		return nil, out, errNoPrompter
+		return nil, out, fail(ctx, errNoPrompter, "")
 	}
 	// Адреса во входе нет: его задаёт только пользователь (agentic1c login --url), см. app.LoginRequest.
 	info, err := h.opts.App.Login(ctx, app.LoginRequest{Base: in.Base, User: in.User}, h.opts.Prompter)
 	if err != nil {
-		return nil, out, fail(err, "")
+		return nil, out, fail(ctx, err, "")
 	}
 	return nil, LoginOutput{Base: in.Base, User: info.User, Extension: info.Version, API: info.API,
 		Compatible: info.API == version.API, SafeMode: info.SafeMode}, nil
@@ -209,7 +210,7 @@ func (h *handlers) query(ctx context.Context, _ *mcp.CallToolRequest, in QueryIn
 	r, err := h.opts.App.Query(ctx, app.QueryRequest{Base: in.Base, Query: in.Query, Parameters: in.Parameters,
 		Limit: in.Limit, Timeout: seconds(in.TimeoutSec)})
 	if err != nil {
-		return nil, QueryOutput{}, fail(err, queryTimeoutHint)
+		return nil, QueryOutput{}, fail(ctx, err, queryTimeoutHint)
 	}
 
 	out := QueryOutput{Columns: r.Columns, Rows: r.Rows, Truncated: r.Truncated, Limited: r.Limited,
@@ -273,7 +274,7 @@ type CheckOutput struct {
 func (h *handlers) checkQuery(ctx context.Context, _ *mcp.CallToolRequest, in CheckQueryInput) (*mcp.CallToolResult, CheckOutput, error) {
 	r, err := h.opts.App.CheckQuery(ctx, in.Base, in.Query)
 	if err != nil {
-		return nil, CheckOutput{}, fail(err, "")
+		return nil, CheckOutput{}, fail(ctx, err, "")
 	}
 	return nil, CheckOutput{Valid: r.Valid, Error: r.Error}, nil
 }
@@ -281,7 +282,7 @@ func (h *handlers) checkQuery(ctx context.Context, _ *mcp.CallToolRequest, in Ch
 func (h *handlers) checkCode(ctx context.Context, _ *mcp.CallToolRequest, in CheckCodeInput) (*mcp.CallToolResult, CheckOutput, error) {
 	r, err := h.opts.App.CheckCode(ctx, in.Base, in.Code)
 	if err != nil {
-		return nil, CheckOutput{}, fail(err, "")
+		return nil, CheckOutput{}, fail(ctx, err, "")
 	}
 	return nil, CheckOutput{Valid: r.Valid, Error: r.Error}, nil
 }
@@ -320,7 +321,7 @@ func (h *handlers) run(ctx context.Context, in EvalInput, commit bool) (*mcp.Cal
 	r, err := h.opts.App.Eval(ctx, app.EvalRequest{Base: in.Base, Code: in.Code, Expression: in.Expression,
 		Commit: commit, Timeout: seconds(in.TimeoutSec)})
 	if err != nil {
-		return nil, EvalOutput{}, fail(err, codeTimeoutHint)
+		return nil, EvalOutput{}, fail(ctx, err, codeTimeoutHint)
 	}
 
 	out := EvalOutput{

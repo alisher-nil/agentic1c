@@ -13,7 +13,9 @@ import (
 // logCalls пишет в журнал каждый вызов инструмента: имя, база, длительность, итог.
 //
 // Тексты запросов и кода, параметры и данные ответа в журнал не попадают: в них бывают личные данные,
-// а журнал Claude Code хранит без меток. Текст ошибки пишется: его уже очистил app (метки вместо данных).
+// а журнал Claude Code хранит без меток. Текста ошибки тоже нет: ошибки 1С цитируют строку запроса или кода
+// и значения из неё, а маскировка ловит только узнаваемые виды данных (ИИН, телефоны, почту). Вместо текста —
+// вид ошибки (errorKind). Текст пишется только на уровне debug, который пользователь включает сам.
 func logCalls(log *slog.Logger) mcp.Middleware {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -22,21 +24,40 @@ func logCalls(log *slog.Logger) mcp.Middleware {
 				return next(ctx, method, req)
 			}
 			start := time.Now()
-			res, err := next(ctx, method, req)
+			call := &callNote{}
+			res, err := next(context.WithValue(ctx, callKey{}, call), method, req)
 			attrs := []any{slog.String("tool", p.Name), slog.Duration("duration", time.Since(start).Round(time.Millisecond))}
 			if base := baseArg(p.Arguments); base != "" {
 				attrs = append(attrs, slog.String("base", base))
 			}
 			switch r, _ := res.(*mcp.CallToolResult); {
 			case err != nil:
+				// Ошибка протокола, а не инструмента: аргументов и данных в ней нет.
 				log.Error("вызов не выполнен", append(attrs, slog.String("error", err.Error()))...)
 			case r != nil && r.IsError:
-				log.Warn("вызов с ошибкой", append(attrs, slog.String("error", resultText(r)))...)
+				kind := call.kind
+				if kind == "" {
+					kind = "other" // ошибка не из сценария: разбор аргументов, размер ответа
+				}
+				log.Warn("вызов с ошибкой", append(attrs, slog.String("kind", kind))...)
+				log.Debug("текст ошибки", append(attrs, slog.String("error", resultText(r)))...)
 			default:
 				log.Info("вызов", attrs...)
 			}
 			return res, err
 		}
+	}
+}
+
+// callNote — что обработчик сообщил о вызове для журнала.
+type callNote struct{ kind string }
+
+type callKey struct{}
+
+// noteError отмечает вид ошибки вызова; вне журнала (без logCalls) ничего не делает.
+func noteError(ctx context.Context, err error) {
+	if c, ok := ctx.Value(callKey{}).(*callNote); ok {
+		c.kind = errorKind(err)
 	}
 }
 

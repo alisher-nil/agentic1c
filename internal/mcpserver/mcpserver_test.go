@@ -499,29 +499,33 @@ func TestHints(t *testing.T) {
 
 // Журнал: какой инструмент, какая база, сколько шло, чем кончилось — и ничего из запроса и данных.
 func TestLog(t *testing.T) {
-	f := &fake1C{status: 200, reply: `{"columns":["Наименование"],"rows":[["ТОО Ромашка"]]}`}
-	srv := httptest.NewServer(f)
-	defer srv.Close()
-	st := storetest.New()
-	st.Save(store.Connection{Base: "mock", URL: srv.URL + "/base/hs/agentic1c", User: "Проверка", Password: "учебный", MaskKey: []byte("ключ")})
+	// run делает три вызова (успех, ошибка 1С с цитатой запроса, вход без окна) и возвращает журнал.
+	run := func(t *testing.T, level slog.Level) string {
+		f := &fake1C{status: 200, reply: `{"columns":["Наименование"],"rows":[["ТОО Ромашка"]]}`}
+		srv := httptest.NewServer(f)
+		defer srv.Close()
+		st := storetest.New()
+		st.Save(store.Connection{Base: "mock", URL: srv.URL + "/base/hs/agentic1c", User: "Проверка", Password: "учебный", MaskKey: []byte("ключ")})
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: level}))
+		e := connect(t, Options{App: app.New(app.Options{Store: st}), Log: log})
+		e.fake = f
 
-	var buf bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	e := connect(t, Options{App: app.New(app.Options{Store: st}), Log: log})
-	e.fake = f
+		q := map[string]any{"base": "mock", "query": "ВЫБРАТЬ \"СЕКРЕТНАЯ_СТРОКА\"", "parameters": map[string]any{"П": "СЕКРЕТНЫЙ_ПАРАМЕТР"}}
+		var out QueryOutput
+		e.mustCall("query", q, &out)
+		// Ошибка 1С цитирует строку запроса и значения из неё: маскировка такие тексты не скрывает.
+		f.set(`{"error":"{(1, 9)}: Синтаксическая ошибка <<?>>\"СЕКРЕТНАЯ_СТРОКА\" ТОО Ромашка"}`, 400, 0)
+		e.mustFail("query", q, "Ромашка")
+		e.mustFail("login", map[string]any{"base": "mock"}, "недоступен")
+		return buf.String()
+	}
 
-	q := map[string]any{"base": "mock", "query": "ВЫБРАТЬ \"СЕКРЕТНАЯ_СТРОКА\"", "parameters": map[string]any{"П": "СЕКРЕТНЫЙ_ПАРАМЕТР"}}
-	var out QueryOutput
-	e.mustCall("query", q, &out)
-	f.set(`{"error":"нет прав"}`, 403, 0)
-	e.mustFail("query", q, "403")
-	e.mustFail("login", map[string]any{"base": "mock"}, "недоступен")
-
-	got := buf.String()
+	got := run(t, slog.LevelInfo)
 	for _, want := range []string{
 		`level=INFO msg=вызов tool=query`, `base=mock`, `duration=`,
-		`level=WARN msg="вызов с ошибкой" tool=query`, `403`,
-		`tool=login`,
+		`level=WARN msg="вызов с ошибкой" tool=query`, `kind=http_400`,
+		`tool=login`, `kind=login_unavailable`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("нет %q в журнале:\n%s", want, got)
@@ -534,5 +538,10 @@ func TestLog(t *testing.T) {
 	}
 	if n := strings.Count(got, "\n"); n != 3 {
 		t.Errorf("строк в журнале %d, ждём 3 (по одной на вызов):\n%s", n, got)
+	}
+
+	// Текст ошибки — только на debug, который пользователь включает сам.
+	if debug := run(t, slog.LevelDebug); !strings.Contains(debug, `level=DEBUG msg="текст ошибки" tool=query`) || !strings.Contains(debug, "Синтаксическая ошибка") {
+		t.Errorf("на debug нет текста ошибки:\n%s", debug)
 	}
 }
