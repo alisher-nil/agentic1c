@@ -45,7 +45,7 @@ func explain(err error, onTimeout string) string {
 	case errors.Is(err, service.ErrForbidden):
 		return err.Error() + ": пользователю 1С не назначена роль ag_ЧтениеДанных или ag_ВыполнениеКода — сказать пользователю"
 	case errors.Is(err, service.ErrNotFound):
-		return err.Error() + ": база не опубликована (publish) или расширение Agentic1C не загружено"
+		return err.Error() + ": база не опубликована на веб-сервере или расширение Agentic1C не загружено — готовит пользователь, README плагина, «Подготовка базы»"
 	}
 	return err.Error()
 }

@@ -48,7 +48,7 @@ func New(baseURL, user, password string) (*Client, error) {
 	}, nil
 }
 
-// DefaultURL — адрес сервиса базы, опубликованной командой agentic1c publish.
+// DefaultURL — адрес сервиса базы, опубликованной в Apache на этом компьютере под именем base.
 func DefaultURL(base string) string {
 	return "http://localhost/" + base + "/hs/agentic1c"
 }
