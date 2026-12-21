@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -410,6 +412,16 @@ func TestLogin(t *testing.T) {
 	}
 	// Адрес из вызова не принимается: пароль уходит только на адрес подключения.
 	e.mustFail("login", map[string]any{"base": "mock", "url": "http://localhost:9999/x"}, "url")
+
+	// Порт — принимается: подключение, смотревшее на другой порт, переезжает на порт фейка.
+	u, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(u.Port())
+	st.Save(store.Connection{Base: "moved", URL: "http://127.0.0.1:1/moved/hs/agentic1c", User: "Прежний", Password: "старый"})
+	e.mustCall("login", map[string]any{"base": "moved", "port": port}, &out)
+	if conn, _ := st.Load("moved"); conn.URL != srv.URL+"/moved/hs/agentic1c" || conn.Password != "учебный" {
+		t.Fatalf("после смены порта: %+v", conn)
+	}
+	e.mustFail("login", map[string]any{"base": "moved", "port": 70000}, "65535")
 
 	f.set("x", 401, 0)
 	e.mustFail("login", map[string]any{"base": "other"}, "401")

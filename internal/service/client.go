@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -51,6 +52,22 @@ func New(baseURL, user, password string) (*Client, error) {
 // DefaultURL — адрес сервиса базы, опубликованной в Apache на этом компьютере под именем base.
 func DefaultURL(base string) string {
 	return "http://localhost/" + base + "/hs/agentic1c"
+}
+
+// ErrBadPort — порт вне 1–65535.
+var ErrBadPort = errors.New("порт должен быть от 1 до 65535")
+
+// WithPort — тот же адрес на другом порту. Хост и путь не меняются.
+func WithPort(raw string, port int) (string, error) {
+	if port < 1 || port > 65535 {
+		return "", ErrBadPort
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return "", ErrNotLocal
+	}
+	u.Host = net.JoinHostPort(u.Hostname(), strconv.Itoa(port))
+	return u.String(), nil
 }
 
 // ErrNotLocal — адрес сервиса не на этом компьютере.
