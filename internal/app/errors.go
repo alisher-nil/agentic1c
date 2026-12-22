@@ -12,6 +12,13 @@ import (
 // ErrNoConnections — не сохранено ни одного подключения, а имя базы не указано.
 var ErrNoConnections = errors.New("нет ни одного подключения")
 
+// NoMaskKeyError — в подключении нет ключа меток: без него личные данные ушли бы открытыми. Новый создаёт вход.
+type NoMaskKeyError struct{ Base string }
+
+func (e *NoMaskKeyError) Error() string {
+	return fmt.Sprintf("в подключении %s нет ключа меток, нужен повторный вход", e.Base)
+}
+
 // MultipleBasesError — подключений несколько, а имя базы не указано.
 type MultipleBasesError struct {
 	Names []string

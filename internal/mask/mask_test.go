@@ -1,6 +1,7 @@
 package mask
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -29,6 +30,9 @@ func TestValueByColumnName(t *testing.T) {
 		"Контрагент":         "Имя#",
 		"ФИО":                "Имя#",
 		"ФИО Сотрудника":     "Имя#",
+		"ФИОДиректора":       "Имя#",
+		"ФиоВодителя":        "Имя#",
+		"Фиолетовый":         "",
 		"БИН":                "Номер#",
 		"ИННПокупателя":      "Номер#",
 		"КодМаркировки":      "Код#",
@@ -88,6 +92,53 @@ func TestTextBoundaries(t *testing.T) {
 	}
 	if got := m.Text("почта иван@пример.рф"); strings.Contains(got, "иван") {
 		t.Errorf("почта кириллицей: %s", got)
+	}
+}
+
+// Число на 8 перед телефоном не мешает его найти.
+func TestPhoneAfterEight(t *testing.T) {
+	m := New(key)
+	for _, s := range []string{"от 05.11.2018 87011234567", "кв 8 87011234567"} {
+		if got := m.Text(s); strings.Contains(got, "87011234567") || !strings.Contains(got, "Контакт#") {
+			t.Errorf("%q: %s", s, got)
+		}
+	}
+}
+
+func TestMapKeys(t *testing.T) {
+	m := New(key)
+	got := m.Value(map[string]any{"850101300123": 2, "Итог": 1}, "").(map[string]any)
+	if _, leak := got["850101300123"]; leak || len(got) != 2 || got["Итог"] != 1 {
+		t.Errorf("ключи: %v", got)
+	}
+	pair := map[string]any{"key": map[string]any{"type": "CatalogRef.Контрагенты", "value": "1", "text": "Ромашка"}, "value": 5}
+	ref := m.Value([]any{pair}, "").([]any)[0].(map[string]any)["key"].(map[string]any)
+	if !strings.HasPrefix(ref["text"].(string), "Имя#") {
+		t.Errorf("ключ-ссылка: %v", ref)
+	}
+}
+
+// Соответствие с ключами не строками приходит парами {key, value}: значение проверяется по ключу и внешнему имени.
+func TestPairValueByKey(t *testing.T) {
+	m := New(key)
+	ref := func(typ, text string) any { return map[string]any{"type": typ, "value": "1", "text": text} }
+	cases := []struct {
+		name   string
+		key    any
+		prefix string
+	}{
+		{"", ref("CatalogRef.ВидыКонтактнойИнформации", "Юридический адрес"), "Контакт#"},
+		{"", "ФИО", "Имя#"},
+		{"", ref("CatalogRef.Сотрудники", "Кассир"), "Имя#"},
+		{"Телефоны", json.Number("1"), "Контакт#"},
+		{"", ref("CatalogRef.Склады", "Основной"), ""},
+	}
+	for _, c := range cases {
+		pairs := m.Value([]any{map[string]any{"key": c.key, "value": "значение"}}, c.name).([]any)
+		got := pairs[0].(map[string]any)["value"].(string)
+		if c.prefix == "" && got != "значение" || !strings.HasPrefix(got, c.prefix) {
+			t.Errorf("%q, ключ %v: %s", c.name, c.key, got)
+		}
 	}
 }
 

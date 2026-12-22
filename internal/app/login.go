@@ -59,8 +59,10 @@ func (a *App) Login(ctx context.Context, req LoginRequest, p Prompter) (service.
 	if err := store.ValidateBase(req.Base); err != nil {
 		return service.Info{}, err
 	}
-	old, err := a.store.Load(req.Base)
-	hasOld := err == nil
+	old, hasOld, err := a.previous(req.Base)
+	if err != nil {
+		return service.Info{}, err
+	}
 	// Адрес выбирается и проверяется до того, как пользователь введёт пароль.
 	url, err := loginURL(req, old.URL)
 	if err != nil {
@@ -86,6 +88,23 @@ func (a *App) Login(ctx context.Context, req LoginRequest, p Prompter) (service.
 		}
 		return info, err
 	}
+}
+
+// previous — прежнее подключение, если оно есть. Если не расшифрованы секреты, адрес и имя всё равно известны.
+// Прочие ошибки чтения прерывают вход: иначе он молча сменил бы адрес и ключ меток.
+func (a *App) previous(base string) (store.Connection, bool, error) {
+	conn, err := a.store.Load(base)
+	var (
+		nc *store.NotConfiguredError
+		se *store.SecretError
+	)
+	switch {
+	case err == nil || errors.As(err, &se):
+		return conn, true, nil
+	case errors.As(err, &nc):
+		return store.Connection{}, false, nil
+	}
+	return store.Connection{}, false, fmt.Errorf("прежнее подключение не прочитано (исправьте или удалите его файл): %w", err)
 }
 
 // loginURL — адрес входа: явный, прежний или по умолчанию, при необходимости на другом порту. Только локальный.
@@ -115,8 +134,10 @@ func loginURL(req LoginRequest, oldURL string) (string, error) {
 // save проверяет имя и пароль и сохраняет подключение на адрес url.
 // Ключ меток сохраняется при смене пароля, чтобы метки остались прежними.
 func (a *App) save(ctx context.Context, base, url string, cred Credentials) (service.Info, error) {
-	old, err := a.store.Load(base)
-	hasOld := err == nil
+	old, _, err := a.previous(base)
+	if err != nil {
+		return service.Info{}, err
+	}
 	client, err := service.New(url, cred.User, cred.Password)
 	if err != nil {
 		return service.Info{}, err
@@ -132,7 +153,7 @@ func (a *App) save(ctx context.Context, base, url string, cred Credentials) (ser
 	}
 
 	key := old.MaskKey
-	if !hasOld || len(key) == 0 {
+	if len(key) == 0 {
 		key = make([]byte, 32)
 		if _, err := rand.Read(key); err != nil {
 			return info, err

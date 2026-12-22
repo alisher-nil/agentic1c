@@ -247,3 +247,20 @@ func TestStatusTimeout(t *testing.T) {
 		t.Fatalf("ожидание по умолчанию (%v): %+v", StatusTimeout, s)
 	}
 }
+
+// Без ключа меток данные не отдаются открытыми, если пользователь сам не выключил метки.
+func TestNoMaskKey(t *testing.T) {
+	st := storetest.New()
+	newFake(t, st, "b")
+	c, _ := st.Load("b")
+	c.MaskKey = nil
+	st.Save(c)
+	ctx := context.Background()
+	var mk *NoMaskKeyError
+	if _, err := New(Options{Store: st}).Query(ctx, QueryRequest{Query: "ВЫБРАТЬ 1"}); !errors.As(err, &mk) {
+		t.Fatalf("%v", err)
+	}
+	if _, err := New(Options{Store: st, NoMask: true}).Query(ctx, QueryRequest{Query: "ВЫБРАТЬ 1"}); err != nil {
+		t.Fatal(err)
+	}
+}

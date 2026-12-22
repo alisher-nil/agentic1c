@@ -22,7 +22,12 @@ func TestSplitBase(t *testing.T) {
 			t.Errorf("%v: база %q, пользователь %q, %v", args, base, *user, err)
 		}
 	}
-	for _, args := range [][]string{{}, {"--user", "u"}, {"../b"}} {
+	fs := flag.NewFlagSet("t", flag.ContinueOnError)
+	user, url := fs.String("user", "", ""), fs.String("url", "", "")
+	if base, err := splitBase(fs, []string{"--user", "u", "b", "--url", "x"}); err != nil || base != "b" || *user != "u" || *url != "x" {
+		t.Errorf("ключи по обе стороны: %q %q %q %v", base, *user, *url, err)
+	}
+	for _, args := range [][]string{{}, {"--user", "u"}, {"../b"}, {"b", "c"}, {"--user", "u", "b", "c"}} {
 		fs := flag.NewFlagSet("t", flag.ContinueOnError)
 		fs.String("user", "", "")
 		if _, err := splitBase(fs, args); err == nil {

@@ -85,8 +85,13 @@ func report(err error) int {
 // explain добавляет к ошибке сервиса или хранилища, что делать человеку в терминале.
 // Подсказки агенту — в пакете server: у него свои инструменты.
 func explain(err error) string {
-	var nc *store.NotConfiguredError
+	var (
+		nc *store.NotConfiguredError
+		mk *app.NoMaskKeyError
+	)
 	switch {
+	case errors.As(err, &mk):
+		return err.Error() + ": выполните agentic1c login " + mk.Base
 	case errors.As(err, &nc):
 		return err.Error() + ": выполните agentic1c login " + nc.Base
 	case errors.Is(err, service.ErrUnauthorized):
@@ -99,6 +104,13 @@ func explain(err error) string {
 	return err.Error()
 }
 
+// warnExtension предупреждает человека о расширении, с которым маскировка неполная.
+func warnExtension(v string) {
+	if version.ExtensionOutdated(v) {
+		fmt.Printf("Внимание: расширение %s старше %s, имена в ключах Соответствия не скрываются от агента. Обновите расширение.\n", v, version.MinExtension)
+	}
+}
+
 // splitBase отделяет имя базы от ключей: оно может стоять и до, и после них.
 func splitBase(fs *flag.FlagSet, args []string) (string, error) {
 	base := ""
@@ -108,8 +120,15 @@ func splitBase(fs *flag.FlagSet, args []string) (string, error) {
 	if err := fs.Parse(args); err != nil {
 		return "", err
 	}
-	if base == "" {
+	if base == "" && fs.NArg() > 0 {
+		// Разбор останавливается на имени базы: ключи после него разбираются отдельно.
 		base = fs.Arg(0)
+		if err := fs.Parse(fs.Args()[1:]); err != nil {
+			return "", err
+		}
+	}
+	if fs.NArg() > 0 {
+		return "", fmt.Errorf("лишние аргументы: %s", strings.Join(fs.Args(), " "))
 	}
 	if base == "" {
 		return "", errors.New("не указано имя базы")
@@ -199,6 +218,8 @@ func login(args []string) error {
 	fmt.Printf("Подключение %s сохранено: расширение %s, пользователь %s.\n", base, info.Version, info.User)
 	if info.API != version.API {
 		fmt.Printf("Внимание: протокол расширения %d, программа ждёт %d. Обновите расширение или программу.\n", info.API, version.API)
+	} else {
+		warnExtension(info.Version)
 	}
 	return nil
 }
@@ -227,5 +248,6 @@ func check(args []string) error {
 	if !status.Compatible {
 		return errors.New("протоколы не совпадают: обновите расширение или программу")
 	}
+	warnExtension(info.Version)
 	return nil
 }

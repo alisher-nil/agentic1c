@@ -145,6 +145,22 @@ func TestIntegration(t *testing.T) {
 			t.Fatalf("%+v", r)
 		}
 	})
+	t.Run("соответствие приходит парами, структура — объектом", func(t *testing.T) {
+		r := code(t, "eval", map[string]any{"code": `С = Новый Соответствие; С.Вставить("К", 1); С.Вставить(2, 3); Контекст.Вставить("С", С); Контекст.Вставить("П", Новый Структура("А", 5));`})
+		c := r.Context.(map[string]any)
+		pairs, _ := c["С"].([]any)
+		if !r.Success || len(pairs) != 2 || c["П"].(map[string]any)["А"] != 5.0 {
+			t.Fatalf("%+v", r)
+		}
+		if _, ok := pairs[0].(map[string]any)["key"]; !ok {
+			t.Fatalf("нет ключа: %v", pairs)
+		}
+	})
+	t.Run("после фиксации откат не обещается", func(t *testing.T) {
+		if r := code(t, "eval", map[string]any{"code": "ЗафиксироватьТранзакцию(); НачатьТранзакцию();"}); !r.Success || r.RolledBack {
+			t.Fatalf("%+v", r)
+		}
+	})
 	t.Run("запись откатывается", func(t *testing.T) {
 		b := make([]byte, 16)
 		rand.Read(b)

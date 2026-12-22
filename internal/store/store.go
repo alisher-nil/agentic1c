@@ -38,6 +38,16 @@ func (e *NotConfiguredError) Error() string {
 	return fmt.Sprintf("подключение %s не настроено", e.Base)
 }
 
+// SecretError — пароль или ключ меток не расшифрован. Load возвращает её вместе с адресом и именем пользователя:
+// они лежат открыто и нужны для повторного входа.
+type SecretError struct {
+	text string
+	err  error
+}
+
+func (e *SecretError) Error() string { return e.text + ": " + e.err.Error() }
+func (e *SecretError) Unwrap() error { return e.err }
+
 var baseName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // ValidateBase проверяет имя подключения: оно становится именем файла.
@@ -122,7 +132,7 @@ func (s *FileStore) Save(c Connection) error {
 	return nil
 }
 
-// Load читает подключение.
+// Load читает подключение. При *SecretError заполнено всё, что удалось прочитать.
 func (s *FileStore) Load(base string) (Connection, error) {
 	if err := ValidateBase(base); err != nil {
 		return Connection{}, err
@@ -138,15 +148,16 @@ func (s *FileStore) Load(base string) (Connection, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return Connection{}, fmt.Errorf("подключение %s повреждено: %w", base, err)
 	}
-	password, err := s.open(f.Password)
-	if err != nil {
-		return Connection{}, fmt.Errorf("подключение %s: пароль не расшифрован (сохранён другим пользователем Windows?), нужен повторный вход: %w", base, err)
+	password, passwordErr := s.open(f.Password)
+	key, keyErr := s.open(f.MaskKey)
+	c := Connection{Base: base, URL: f.URL, User: f.User, Password: string(password), MaskKey: key}
+	if passwordErr != nil {
+		return c, &SecretError{text: fmt.Sprintf("подключение %s: пароль не расшифрован (сохранён другим пользователем Windows?), нужен повторный вход", base), err: passwordErr}
 	}
-	key, err := s.open(f.MaskKey)
-	if err != nil {
-		return Connection{}, fmt.Errorf("подключение %s: ключ меток не расшифрован: %w", base, err)
+	if keyErr != nil {
+		return c, &SecretError{text: fmt.Sprintf("подключение %s: ключ меток не расшифрован, нужен повторный вход", base), err: keyErr}
 	}
-	return Connection{Base: base, URL: f.URL, User: f.User, Password: string(password), MaskKey: key}, nil
+	return c, nil
 }
 
 // List возвращает имена сохранённых подключений по алфавиту.

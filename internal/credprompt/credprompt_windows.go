@@ -5,6 +5,7 @@ package credprompt
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"time"
 	"unsafe"
 
@@ -79,6 +80,7 @@ func prompt(caption, message, user string) (Credentials, error) {
 		inPtr, uintptr(len(in)),
 		uintptr(unsafe.Pointer(&out)), uintptr(unsafe.Pointer(&outSize)),
 		uintptr(unsafe.Pointer(&save)), creduiwinGeneric)
+	runtime.KeepAlive(in) // inPtr — число: без этого сборщик мог бы освободить буфер, пока окно открыто
 	if r == errorCancelled {
 		return Credentials{}, ErrCancelled
 	}
