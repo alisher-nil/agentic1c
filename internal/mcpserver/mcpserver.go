@@ -130,6 +130,7 @@ type BaseInfo struct {
 	API        int    `json:"api,omitempty"`
 	Compatible bool   `json:"compatible"`
 	SafeMode   bool   `json:"safeMode"`
+	Warning    string `json:"warning,omitempty" jsonschema:"База работает, но расширение нужно обновить."`
 	Error      string `json:"error,omitempty"`
 }
 
@@ -152,6 +153,8 @@ func (h *handlers) bases(ctx context.Context, _ *mcp.CallToolRequest, _ BasesInp
 			info.Error = explain(st.Err, "")
 		case !st.Compatible:
 			info.Error = fmt.Sprintf("протокол расширения %d, программа ждёт %d: обновите расширение или программу", info.API, version.API)
+		default:
+			info.Warning = extensionWarning(info.Extension)
 		}
 		out.Bases = append(out.Bases, info)
 	}
@@ -173,6 +176,7 @@ type LoginOutput struct {
 	API        int    `json:"api"`
 	Compatible bool   `json:"compatible"`
 	SafeMode   bool   `json:"safeMode"`
+	Warning    string `json:"warning,omitempty" jsonschema:"База работает, но расширение нужно обновить."`
 }
 
 func (h *handlers) login(ctx context.Context, _ *mcp.CallToolRequest, in LoginInput) (*mcp.CallToolResult, LoginOutput, error) {
@@ -186,7 +190,7 @@ func (h *handlers) login(ctx context.Context, _ *mcp.CallToolRequest, in LoginIn
 		return nil, out, fail(ctx, err, "")
 	}
 	return nil, LoginOutput{Base: in.Base, User: info.User, Extension: info.Version, API: info.API,
-		Compatible: info.API == version.API, SafeMode: info.SafeMode}, nil
+		Compatible: info.API == version.API, SafeMode: info.SafeMode, Warning: extensionWarning(info.Version)}, nil
 }
 
 // --- query ---
@@ -324,7 +328,8 @@ func (h *handlers) run(ctx context.Context, in EvalInput, commit bool) (*mcp.Cal
 	r, err := h.opts.App.Eval(ctx, app.EvalRequest{Base: in.Base, Code: in.Code, Expression: in.Expression,
 		Commit: commit, Timeout: seconds(in.TimeoutSec)})
 	if err != nil {
-		return nil, EvalOutput{}, fail(ctx, err, codeTimeoutHint)
+		noteError(ctx, err)
+		return nil, EvalOutput{}, errors.New(explainCode(err))
 	}
 
 	out := EvalOutput{
@@ -339,7 +344,7 @@ func (h *handlers) run(ctx context.Context, in EvalInput, commit bool) (*mcp.Cal
 		DurationMs: r.DurationMs,
 	}
 	if !commit && !r.RolledBack {
-		out.Warnings = append(out.Warnings, "Код сам завершил транзакцию, отката не было: изменения могли остаться в базе.")
+		out.Warnings = append(out.Warnings, "Код сам завершает транзакцию: отката не было или он неполный, изменения могли остаться в базе.")
 	}
 	if r.UnfinishedTransaction {
 		out.Warnings = append(out.Warnings, "Код не завершил свою транзакцию, она отменена: часть изменений не сохранена.")

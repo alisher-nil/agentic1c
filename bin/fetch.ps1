@@ -15,7 +15,7 @@ $target = [IO.Path]::Combine($Destination, 'agentic1c.exe')
 $tmp = [IO.Path]::Combine($Destination, "agentic1c.$PID.download")
 [void][IO.Directory]::CreateDirectory($Destination)
 
-$client = New-Object Net.WebClient
+$client = [Net.WebClient]::new()
 try {
     $sums = $client.DownloadString("$base/SHA256SUMS")
     $expected = $null

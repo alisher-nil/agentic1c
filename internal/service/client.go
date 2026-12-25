@@ -134,6 +134,12 @@ var ErrTimeout = errors.New("ответа нет вовремя")
 // ErrCanceled — вызов отменён клиентом (например, агент прервал инструмент). Работа на сервере может продолжаться.
 var ErrCanceled = fmt.Errorf("вызов отменён: %w", context.Canceled)
 
+// LostResponseError — запрос мог дойти до сервиса, но ответ не получен или не разобран: работа могла быть выполнена.
+type LostResponseError struct{ err error }
+
+func (e *LostResponseError) Error() string { return e.err.Error() }
+func (e *LostResponseError) Unwrap() error { return e.err }
+
 const maxDetail = 2000
 
 // MaxResponse — наибольший ответ сервиса, который программа читает.
@@ -170,7 +176,12 @@ func (c *Client) call(ctx context.Context, path string, body, out any) error {
 		if errors.Is(err, context.Canceled) {
 			return ErrCanceled
 		}
-		return fmt.Errorf("нет связи с сервисом: %w", err)
+		err = fmt.Errorf("нет связи с сервисом: %w", err)
+		// Соединение не установлено — запрос точно не ушёл.
+		if op := (*net.OpError)(nil); errors.As(err, &op) && op.Op == "dial" {
+			return err
+		}
+		return &LostResponseError{err: err}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponse+1))
@@ -181,7 +192,7 @@ func (c *Client) call(ctx context.Context, path string, body, out any) error {
 		if errors.Is(err, context.Canceled) {
 			return ErrCanceled
 		}
-		return fmt.Errorf("ответ сервиса не прочитан: %w", err)
+		return &LostResponseError{err: fmt.Errorf("ответ сервиса не прочитан: %w", err)}
 	}
 	if len(data) > MaxResponse {
 		return ErrTooLarge
@@ -194,7 +205,7 @@ func (c *Client) call(ctx context.Context, path string, body, out any) error {
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.UseNumber()
 		if err := dec.Decode(out); err != nil {
-			return fmt.Errorf("ответ сервиса не разобран: %w", err)
+			return &LostResponseError{err: fmt.Errorf("ответ сервиса не разобран: %w", err)}
 		}
 		return nil
 	}

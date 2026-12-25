@@ -22,6 +22,7 @@ import (
 	"github.com/alisher-nil/agentic1c/internal/service"
 	"github.com/alisher-nil/agentic1c/internal/store"
 	"github.com/alisher-nil/agentic1c/internal/store/storetest"
+	"github.com/alisher-nil/agentic1c/internal/version"
 )
 
 // fake1C отвечает вместо расширения в базе. Все данные вымышлены.
@@ -398,7 +399,7 @@ func TestLogin(t *testing.T) {
 
 	var out LoginOutput
 	e.mustCall("login", map[string]any{"base": "mock"}, &out)
-	if out.User != "Claude" || out.Extension != "0.1.0" || !out.Compatible {
+	if out.User != "Claude" || out.Extension != "0.1.0" || !out.Compatible || out.Warning == "" {
 		t.Fatalf("%+v", out)
 	}
 	conn, err := st.Load("mock")
@@ -464,6 +465,15 @@ func TestBases(t *testing.T) {
 	e.mustCall("bases", nil, &out)
 	if len(out.Bases) != 1 || !out.Bases[0].Compatible || out.Bases[0].User != "Claude" || out.Bases[0].Extension != "0.1.0" || out.Bases[0].Error != "" {
 		t.Fatalf("%+v", out)
+	}
+	if !strings.Contains(out.Bases[0].Warning, "обновил расширение") {
+		t.Fatalf("нет предупреждения о старом расширении: %+v", out.Bases[0])
+	}
+	e.fake.set(`{"service":"agentic1c","version":"`+version.MinExtension+`","api":1,"user":"Claude"}`, 200, 0)
+	out = BasesOutput{}
+	e.mustCall("bases", nil, &out)
+	if out.Bases[0].Warning != "" {
+		t.Fatalf("лишнее предупреждение: %+v", out.Bases[0])
 	}
 	e.fake.set(`{"service":"agentic1c","version":"9.0.0","api":9,"user":"Claude"}`, 200, 0)
 	e.mustCall("bases", nil, &out)
@@ -555,5 +565,28 @@ func TestLog(t *testing.T) {
 	// Текст ошибки — только на debug, который пользователь включает сам.
 	if debug := run(t, slog.LevelDebug); !strings.Contains(debug, `level=DEBUG msg="текст ошибки" tool=query`) || !strings.Contains(debug, "Синтаксическая ошибка") {
 		t.Errorf("на debug нет текста ошибки:\n%s", debug)
+	}
+}
+
+// Ответ на код потерян, а код мог выполниться: агент не должен его повторять. До выполнения подсказка не нужна.
+func TestEvalLostResponse(t *testing.T) {
+	e := newEnv(t, false)
+	args := map[string]any{"code": "А = 1"}
+	e.fake.set("не JSON", 200, 0)
+	e.mustFail("eval_commit", args, "не разобран.*не повторять")
+	e.fake.set(strings.Repeat(" ", service.MaxResponse+1), 200, 0)
+	e.mustFail("eval_commit", args, "32 МБ.*не повторять")
+	e.fake.set("сбой", 500, 0)
+	e.mustFail("eval", args, "500.*не повторять")
+
+	e.fake.set("x", 403, 0)
+	if msg := e.call("eval", args, nil); msg == "" || strings.Contains(msg, "не повторять") {
+		t.Errorf("403: %q", msg)
+	}
+	c, _ := e.store.Load("mock")
+	c.URL = "http://127.0.0.1:1/b"
+	e.store.Save(c)
+	if msg := e.call("eval", args, nil); !strings.Contains(msg, "нет связи") || strings.Contains(msg, "не повторять") {
+		t.Errorf("нет соединения: %q", msg)
 	}
 }

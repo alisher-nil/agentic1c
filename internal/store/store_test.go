@@ -117,3 +117,23 @@ func TestConcurrentSave(t *testing.T) {
 		t.Fatalf("в каталоге лишние файлы: %v", entries)
 	}
 }
+
+// brokenProtector не расшифровывает: файл сохранён другим пользователем Windows.
+type brokenProtector struct{ xorProtector }
+
+func (brokenProtector) Unprotect([]byte) ([]byte, error) {
+	return nil, errors.New("чужой ключ")
+}
+
+// Адрес и имя лежат открыто: без расшифровки они всё равно возвращаются.
+func TestSecretErrorKeepsAddress(t *testing.T) {
+	s := NewFileStore(t.TempDir(), brokenProtector{})
+	if err := s.Save(Connection{Base: "b", URL: "http://localhost:8080/b", User: "u", Password: "p", MaskKey: []byte("k")}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.Load("b")
+	var se *SecretError
+	if !errors.As(err, &se) || c.URL != "http://localhost:8080/b" || c.User != "u" || c.Password != "" || c.MaskKey != nil {
+		t.Fatalf("%+v %v", c, err)
+	}
+}

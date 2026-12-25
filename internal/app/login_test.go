@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -164,5 +166,45 @@ func TestLoginPort(t *testing.T) {
 	}
 	if p.asked[0].URL != "http://localhost:8000/c/hs/agentic1c" || p.asked[0].PrevURL != "" {
 		t.Fatalf("спрошено %+v", p.asked)
+	}
+}
+
+// protector шифрует «как есть»; broken — расшифровка не удаётся, как после смены профиля Windows.
+type protector struct{ broken bool }
+
+func (protector) Protect(b []byte) ([]byte, error) { return b, nil }
+func (p protector) Unprotect(b []byte) ([]byte, error) {
+	if p.broken {
+		return nil, errors.New("чужой ключ")
+	}
+	return b, nil
+}
+
+func TestLoginAfterSecretError(t *testing.T) {
+	srv := loginService(t)
+	dir, ctx := t.TempDir(), context.Background()
+	url := srv.URL + "/pub/hs/agentic1c"
+	good := store.NewFileStore(dir, protector{})
+	if err := good.Save(store.Connection{Base: "b", URL: url, User: "Прежний", Password: "старый", MaskKey: []byte("ключ")}); err != nil {
+		t.Fatal(err)
+	}
+	p := &scripted{answers: []Credentials{{"Прежний", "учебный"}}}
+	if _, err := New(Options{Store: store.NewFileStore(dir, protector{broken: true})}).Login(ctx, LoginRequest{Base: "b"}, p); err != nil {
+		t.Fatal(err)
+	}
+	if p.asked[0].URL != url || p.asked[0].User != "Прежний" {
+		t.Errorf("в окне: %+v", p.asked[0])
+	}
+	if c, err := good.Load("b"); err != nil || c.URL != url || len(c.MaskKey) != 32 {
+		t.Errorf("сохранено: %+v %v", c, err)
+	}
+
+	// Повреждённый файл вход не перезаписывает и пароль не спрашивает.
+	if err := os.WriteFile(filepath.Join(dir, "b.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p = &scripted{}
+	if _, err := New(Options{Store: good}).Login(ctx, LoginRequest{Base: "b"}, p); err == nil || len(p.asked) != 0 {
+		t.Errorf("повреждённый файл: %v, спрошено %d", err, len(p.asked))
 	}
 }

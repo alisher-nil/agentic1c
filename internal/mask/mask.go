@@ -48,7 +48,7 @@ var nameRules = []rule{
 	{"Номер", regexp.MustCompile(`ИИН|БИН|ИНН|РНН|[Ии]дентификационныйНомер`)},
 	{"Код", regexp.MustCompile(`КодМаркировки|КодИдентификации|[Шш]трихкод`)},
 	{"Контакт", regexp.MustCompile(`(?i)телефон|почт|email|адрес`)},
-	{"Имя", regexp.MustCompile(`(?i)фио(?:[^а-яё]|$)|фамили|отчеств|физ(?:ическое)?лиц|физическиелица|сотрудник|контрагент|владел(?:ец|ьц)|получател|покупател|поставщик|отправител|пользовател|паспорт|рождени`)},
+	{"Имя", regexp.MustCompile(`(?i)(?-i:ФИО|[Фф]ио(?:[^а-яё]|$))|фамили|отчеств|физ(?:ическое)?лиц|физическиелица|сотрудник|контрагент|владел(?:ец|ьц)|получател|покупател|поставщик|отправител|пользовател|паспорт|рождени`)},
 }
 
 var (
@@ -80,8 +80,15 @@ func (m *Masker) Text(s string) string {
 func replaceBounded(s string, re *regexp.Regexp, f func(string) string) string {
 	var b strings.Builder
 	last := 0
-	for _, loc := range re.FindAllStringIndex(s, -1) {
-		start, end := loc[0], loc[1]
+	for pos := 0; ; {
+		loc := re.FindStringIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		// Если совпадение не подойдёт, искать со следующего символа: внутри него может начинаться настоящее.
+		_, size := utf8.DecodeRuneInString(s[start:])
+		pos = start + size
 		if start > 0 {
 			if r, _ := utf8.DecodeLastRuneInString(s[:start]); unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
 				continue
@@ -94,7 +101,7 @@ func replaceBounded(s string, re *regexp.Regexp, f func(string) string) string {
 		}
 		b.WriteString(s[last:start])
 		b.WriteString(f(s[start:end]))
-		last = end
+		last, pos = end, end
 	}
 	b.WriteString(s[last:])
 	return b.String()
@@ -127,8 +134,16 @@ func (m *Masker) Value(v any, name string) any {
 				return out
 			}
 		}
+		if k, ok := x["key"]; ok && len(x) == 2 {
+			if val, ok := x["value"]; ok {
+				// Пара из Соответствия: о значении говорит ключ («Юридический адрес»), а не слово value.
+				out["key"], out["value"] = m.Value(k, name), m.Value(val, name+" "+keyName(k))
+				return out
+			}
+		}
 		for k, val := range x {
-			out[k] = m.Value(val, k)
+			// До расширения 0.1.2 так приходило и Соответствие, а его ключи — данные: в них бывают ИИН и телефоны.
+			out[m.Text(k)] = m.Value(val, k)
 		}
 		return out
 	case []any:
@@ -139,4 +154,17 @@ func (m *Masker) Value(v any, name string) any {
 		return out
 	}
 	return v
+}
+
+// keyName — ключ пары как имя для правил: строка или представление и тип ссылки.
+func keyName(key any) string {
+	switch k := key.(type) {
+	case string:
+		return k
+	case map[string]any:
+		text, _ := k["text"].(string)
+		t, _ := k["type"].(string)
+		return text + " " + t
+	}
+	return ""
 }

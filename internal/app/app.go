@@ -94,6 +94,8 @@ func (a *App) open(base string) (*connection, error) {
 	key := conn.MaskKey
 	if a.noMask {
 		key = nil
+	} else if len(key) == 0 {
+		return nil, &NoMaskKeyError{Base: base}
 	}
 	return &connection{Connection: conn, client: client, mask: mask.New(key)}, nil
 }
